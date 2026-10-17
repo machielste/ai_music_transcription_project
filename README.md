@@ -389,6 +389,26 @@ Each highway stacks the bass strings vertically, maps fret position from left to
 right, and uses depth for time. The visible fret window pans smoothly toward
 upcoming positions so large hand shifts remain readable.
 
+Open strings appear as horizontal bars in their string's color across the current
+hand box. Fretted positions start at 1, and open notes do not move the hand box
+toward the nut. Backing audio is streamed with byte-range seeking; synthesized
+bass notes are scheduled only a short time ahead and released when finished,
+keeping playback responsive for full albums.
+
+To compare the exact saved placements in two existing generated ToneLib projects:
+
+```powershell
+uv run python -m bass_transcriber.fingering_project_debug `
+  outputs\reference.bass.song outputs\alternative.bass.song `
+  --reference-label Reference --alternative-label Alternative `
+  --session-dir outputs\new-debug-session
+```
+
+The session directory must be new. The tool uses the embedded FLAC backing audio
+and follows each bar's saved tempo without rerunning transcription or fingering.
+It supports standard-tuned, single-track 4/4 exports and requires the projects to
+share their score timing, pitches, and settings; placements and titles may differ.
+
 Use `--strings 4` for EADG, `--no-open` to suppress automatic browser launch,
 or select a subset and comparison order explicitly:
 

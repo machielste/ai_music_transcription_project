@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import threading
 import webbrowser
 from collections import defaultdict
@@ -192,6 +193,21 @@ def start_fingering_debugger(
         five_string=five_string,
         source_name=audio.name,
     )
+    return start_comparison_debugger(
+        audio, comparison, port=port, open_browser=open_browser,
+    )
+
+
+def start_comparison_debugger(
+    audio: Path,
+    comparison: dict[str, object],
+    *,
+    port: int = 0,
+    open_browser: bool = True,
+) -> FingeringDebugSession:
+    """Serve an existing comparison without recomputing its placements."""
+    if not audio.is_file():
+        raise FileNotFoundError(f"source audio does not exist: {audio}")
     html = (
         files("bass_transcriber.debug_ui")
         .joinpath("fingering_highway.html")
@@ -336,14 +352,48 @@ class _FingeringDebugHandler(BaseHTTPRequestHandler):
     def _send_audio(self) -> None:
         audio = self.server.audio_path
         content_type = mimetypes.guess_type(audio.name)[0] or "application/octet-stream"
-        self.send_response(200)
+        size = audio.stat().st_size
+        start, end = 0, size - 1
+        requested_range = self.headers.get("Range")
+        if requested_range is not None:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested_range.strip())
+            if match and any(match.groups()):
+                first, last = match.groups()
+                if first:
+                    start = int(first)
+                    end = min(int(last), size - 1) if last else size - 1
+                else:
+                    start = max(0, size - int(last))
+                if not 0 <= start <= end < size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            else:
+                # Ignore unsupported/malformed ranges and send the representation.
+                requested_range = None
+        self.send_response(206 if requested_range is not None else 200)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(audio.stat().st_size))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if requested_range is not None:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         with audio.open("rb") as source:
-            while chunk := source.read(1024 * 1024):
-                self.wfile.write(chunk)
+            source.seek(start)
+            remaining = end - start + 1
+            try:
+                while remaining > 0:
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                # Seeking can cancel an in-flight browser media request.
+                pass
 
 
 class FingeringDebugSession:

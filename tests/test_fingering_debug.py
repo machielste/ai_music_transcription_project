@@ -1,6 +1,7 @@
 from importlib.resources import files
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -132,5 +133,47 @@ def test_debugger_session_can_be_reopened_and_stopped(
         assert urlopen(f"{session.url}health", timeout=2).read() == b"ok\n"
         session.open_browser()
         assert opened == [session.url]
+    finally:
+        session.stop()
+
+
+@pytest.mark.parametrize(("byte_range", "status", "payload", "content_range"), [
+    (None, 200, b"0123456789", None),
+    ("bytes=2-5", 206, b"2345", "bytes 2-5/10"),
+    ("bytes=7-", 206, b"789", "bytes 7-9/10"),
+    ("bytes=-3", 206, b"789", "bytes 7-9/10"),
+    ("bytes=8-999", 206, b"89", "bytes 8-9/10"),
+    ("bytes=-999", 206, b"0123456789", "bytes 0-9/10"),
+    ("bytes=99-", 416, b"", "bytes */10"),
+    ("bytes=5-2", 416, b"", "bytes */10"),
+    ("bytes=-0", 416, b"", "bytes */10"),
+    ("bytes=", 200, b"0123456789", None),
+    ("bytes=0-1,4-5", 200, b"0123456789", None),
+])
+def test_browser_audio_range_requests(
+    tmp_path: Path, byte_range: str | None, status: int, payload: bytes,
+    content_range: str | None,
+) -> None:
+    audio = tmp_path / "source.flac"
+    audio.write_bytes(b"0123456789")
+    session = start_fingering_debugger(
+        audio, [BassNote(28, 0.0, 0.25, "electric_bass")], _grid(),
+        profiles=("combined",), open_browser=False,
+    )
+    try:
+        request = Request(f"{session.url}audio")
+        if byte_range is not None:
+            request.add_header("Range", byte_range)
+        try:
+            response = urlopen(request, timeout=2)
+        except HTTPError as error:
+            response = error
+        with response:
+            assert response.status == status
+            assert response.read() == payload
+            assert response.headers.get("Content-Range") == content_range
+            assert int(response.headers["Content-Length"]) == len(payload)
+            if status != 416:
+                assert response.headers["Accept-Ranges"] == "bytes"
     finally:
         session.stop()

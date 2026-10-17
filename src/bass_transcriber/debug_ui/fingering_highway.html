@@ -232,121 +232,144 @@
       constructor(notes) {
         this.notes = notes;
         this.context = null;
-        this.audioBuffer = null;
-        this.source = null;
-        this.trackGain = null;
+        this.media = new Audio();
+        this.media.preload = 'metadata';
+        this.media.id = 'source-audio';
+        this.media.hidden = true;
+        document.body.appendChild(this.media);
         this.synthGain = null;
         this.synthFilter = null;
-        this.scheduledOscillators = [];
-        this.anchorContextTime = 0;
-        this.anchorSongTime = 0;
-        this.pausedAt = 0;
-        this.playing = false;
+        this.voices = new Set();
+        this.scheduler = null;
+        this.nextNoteIndex = 0;
+        this.playRequest = 0;
         this.duration = 0;
+        this.media.addEventListener('playing', () => this.startScheduler());
+        this.media.addEventListener('seeked', () => {
+          if (this.playing) this.startScheduler();
+        });
+        for (const event of ['pause', 'ended', 'waiting', 'seeking']) {
+          this.media.addEventListener(event, () => this.stopScheduledNodes());
+        }
+        for (const event of ['play', 'pause', 'ended']) {
+          this.media.addEventListener(event, updatePlaybackButton);
+        }
+        this.media.addEventListener('error', () => {
+          this.stopScheduledNodes();
+          dom.status.textContent = 'Source audio could not be played. Reload to retry.';
+          dom.status.classList.add('error');
+        });
       }
 
       async load() {
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (!AudioContextClass) throw new Error('This browser does not support Web Audio.');
         this.context = new AudioContextClass();
-        this.trackGain = this.context.createGain();
         this.synthGain = this.context.createGain();
         this.synthFilter = this.context.createBiquadFilter();
         this.synthFilter.type = 'lowpass';
         this.synthFilter.frequency.value = 1500;
         this.synthFilter.Q.value = 0.7;
-        this.trackGain.connect(this.context.destination);
         this.synthFilter.connect(this.synthGain);
         this.synthGain.connect(this.context.destination);
         this.setTrackVolume(Number(dom.trackVolume.value));
         this.setMidiVolume(Number(dom.midiVolume.value));
 
-        const response = await fetch('/audio');
-        if (!response.ok) throw new Error('Could not load the source audio.');
-        const encoded = await response.arrayBuffer();
-        try {
-          this.audioBuffer = await this.context.decodeAudioData(encoded);
-          this.duration = this.audioBuffer.duration;
-        } catch (error) {
-          this.duration = Math.max(...this.notes.map(note => note.end_seconds), 0);
-          throw new Error('The browser could not decode this audio format. Convert it to WAV or MP3.');
-        }
+        // Let the browser stream and seek instead of decoding an entire album
+        // into one AudioBuffer (over a gigabyte of PCM for a stereo hour).
+        await new Promise((resolve, reject) => {
+          const cleanup = () => {
+            this.media.removeEventListener('loadedmetadata', loaded);
+            this.media.removeEventListener('error', failed);
+          };
+          const loaded = () => { cleanup(); resolve(); };
+          const failed = () => {
+            cleanup();
+            reject(new Error('Could not load the source audio. Try WAV, MP3 or FLAC.'));
+          };
+          this.media.addEventListener('loadedmetadata', loaded);
+          this.media.addEventListener('error', failed);
+          this.media.src = '/audio';
+          this.media.load();
+        });
+        this.duration = this.media.duration;
       }
 
       get position() {
-        if (!this.playing || !this.context) return this.pausedAt;
-        if (this.context.currentTime < this.anchorContextTime) return this.anchorSongTime;
-        return Math.min(
-          this.duration,
-          this.anchorSongTime + this.context.currentTime - this.anchorContextTime
-        );
+        return this.media.currentTime;
+      }
+
+      get playing() {
+        return !this.media.paused && !this.media.ended;
       }
 
       async play() {
-        if (!this.context || !this.audioBuffer || this.playing) return;
+        if (!this.context || this.playing) return;
+        const request = ++this.playRequest;
         await this.context.resume();
-        if (this.pausedAt >= this.duration) this.pausedAt = 0;
-        const when = this.context.currentTime + 0.04;
-        const offset = this.pausedAt;
-        const source = this.context.createBufferSource();
-        source.buffer = this.audioBuffer;
-        source.connect(this.trackGain);
-        source.start(when, offset);
-        source.onended = () => {
-          if (this.source === source && this.position >= this.duration - 0.03) {
-            this.pausedAt = this.duration;
-            this.playing = false;
-            updatePlaybackButton();
-          }
-        };
-        this.source = source;
-        this.anchorContextTime = when;
-        this.anchorSongTime = offset;
-        this.playing = true;
-        this.scheduleSynth(when, offset);
+        if (request !== this.playRequest) return;
+        if (this.media.ended) this.media.currentTime = 0;
+        try {
+          await this.media.play();
+        } catch (error) {
+          // A pause or a new seek may cancel an outstanding play request.
+          if (request !== this.playRequest || error.name === 'AbortError') return;
+          throw error;
+        }
       }
 
       pause() {
-        if (!this.playing) return;
-        this.pausedAt = this.position;
-        this.playing = false;
+        ++this.playRequest;
+        this.media.pause();
         this.stopScheduledNodes();
       }
 
       async seek(seconds) {
-        const resume = this.playing;
-        if (this.playing) this.pause();
-        this.pausedAt = Math.max(0, Math.min(this.duration, seconds));
-        if (resume) await this.play();
+        this.stopScheduledNodes();
+        this.media.currentTime = Math.max(0, Math.min(this.duration, seconds));
       }
 
       setTrackVolume(value) {
-        if (this.trackGain) this.trackGain.gain.value = value;
+        this.media.volume = value;
       }
 
       setMidiVolume(value) {
         if (this.synthGain) this.synthGain.gain.value = value;
+        if (this.playing) this.startScheduler();
       }
 
       stopScheduledNodes() {
-        if (this.source) {
-          this.source.onended = null;
-          try { this.source.stop(); } catch (_) { /* already stopped */ }
-          this.source.disconnect();
-          this.source = null;
+        if (this.scheduler !== null) clearInterval(this.scheduler);
+        this.scheduler = null;
+        for (const voice of this.voices) {
+          voice.oscillator.onended = null;
+          try { voice.oscillator.stop(); } catch (_) { /* already stopped */ }
+          voice.oscillator.disconnect();
+          voice.envelope.disconnect();
         }
-        for (const oscillator of this.scheduledOscillators) {
-          try { oscillator.stop(); } catch (_) { /* already stopped */ }
-          oscillator.disconnect();
-        }
-        this.scheduledOscillators = [];
+        this.voices.clear();
       }
 
-      scheduleSynth(anchorTime, offset) {
-        this.scheduledOscillators = [];
-        for (const note of this.notes) {
+      startScheduler() {
+        this.stopScheduledNodes();
+        this.nextNoteIndex = 0;
+        this.scheduleSynth();
+        this.scheduler = setInterval(() => this.scheduleSynth(), 50);
+      }
+
+      scheduleSynth() {
+        if (!this.playing || this.media.seeking || this.media.readyState < 3 ||
+            this.context.state !== 'running' || this.synthGain.gain.value === 0) return;
+        const offset = this.position;
+        const anchorTime = this.context.currentTime;
+        // Bound work by the upcoming music, not by album length. Re-anchor each
+        // tick to actual media time so buffering cannot leave MIDI running ahead.
+        while (this.nextNoteIndex < this.notes.length) {
+          const note = this.notes[this.nextNoteIndex];
+          if (note.start_seconds > offset + 0.4) break;
+          ++this.nextNoteIndex;
           if (note.end_seconds <= offset) continue;
-          const startAt = anchorTime + Math.max(0, note.start_seconds - offset);
+          const startAt = anchorTime + Math.max(0.005, note.start_seconds - offset);
           const endAt = anchorTime + Math.max(0.025, note.end_seconds - offset);
           const frequency = 440 * Math.pow(2, (note.pitch - 69) / 12);
           const oscillator = this.context.createOscillator();
@@ -359,9 +382,15 @@
           envelope.gain.exponentialRampToValueAtTime(0.0001, endAt);
           oscillator.connect(envelope);
           envelope.connect(this.synthFilter);
+          const voice = { oscillator, envelope };
+          this.voices.add(voice);
+          oscillator.onended = () => {
+            oscillator.disconnect();
+            envelope.disconnect();
+            this.voices.delete(voice);
+          };
           oscillator.start(startAt);
           oscillator.stop(endAt + 0.01);
-          this.scheduledOscillators.push(oscillator);
         }
       }
     }
@@ -481,30 +510,42 @@
       };
     }
 
-    function targetFretWindow(strategy, currentTime) {
+    function targetFretWindow(strategy, currentTime, currentWindow = null) {
       let candidates = strategy.notes.filter(note =>
+        note.fret > 0 &&
         note.end_seconds >= currentTime - 0.05 &&
         note.start_seconds <= currentTime + 1.35
       );
       if (!candidates.length) {
-        const next = strategy.notes.find(note => note.start_seconds > currentTime);
-        if (next) candidates = [next];
+        // An open string needs no left-hand position. Keep the current box;
+        // when seeking, recover the last fretted position instead of fret zero.
+        if (currentWindow) return currentWindow;
+        let previous = null;
+        for (const note of strategy.notes) {
+          if (note.start_seconds > currentTime) break;
+          if (note.fret > 0) previous = note;
+        }
+        const anchor = previous || strategy.notes.find(note => note.fret > 0);
+        if (anchor) candidates = [anchor];
       }
-      if (!candidates.length) return { center: 4.5, span: 9 };
+      if (!candidates.length) return { center: 5, span: 9 };
       const frets = candidates.map(note => note.fret);
       const minimum = Math.min(...frets);
       const maximum = Math.max(...frets);
       const span = Math.max(7, Math.min(13, maximum - minimum + 4));
       const unclampedCenter = (minimum + maximum) / 2;
       return {
-        center: Math.max(span / 2, Math.min(24 - span / 2, unclampedCenter)),
+        center: Math.max(0.5 + span / 2, Math.min(24.5 - span / 2, unclampedCenter)),
         span
       };
     }
 
     function updateFretWindow(panel, currentTime) {
-      const target = targetFretWindow(panel.strategy, currentTime);
       const jumped = panel.lastTime === null || Math.abs(currentTime - panel.lastTime) > 0.4;
+      const currentWindow = panel.cameraCenter === null || jumped ? null : {
+        center: panel.cameraCenter, span: panel.cameraSpan
+      };
+      const target = targetFretWindow(panel.strategy, currentTime, currentWindow);
       if (panel.cameraCenter === null || jumped) {
         panel.cameraCenter = target.center;
         panel.cameraSpan = target.span;
@@ -514,7 +555,7 @@
       }
       panel.lastTime = currentTime;
       const viewSpan = Math.max(7, Math.min(13, panel.cameraSpan));
-      const viewStart = Math.max(0, Math.min(24 - viewSpan, panel.cameraCenter - viewSpan / 2));
+      const viewStart = Math.max(0.5, Math.min(24.5 - viewSpan, panel.cameraCenter - viewSpan / 2));
       return { viewStart, viewSpan };
     }
 
@@ -623,7 +664,7 @@
             width,
             height,
             stringCount - note.string,
-            note.fret,
+            note.fret === 0 ? viewStart + viewSpan / 2 : note.fret,
             delta,
             viewStart,
             viewSpan
@@ -631,13 +672,14 @@
         });
       }
 
-      if (visible.length > 1) {
+      const fretted = visible.filter(item => item.note.fret > 0);
+      if (fretted.length > 1) {
         context.strokeStyle = '#6f7884';
         context.globalAlpha = 0.45;
         context.lineWidth = 1.5;
         context.beginPath();
-        context.moveTo(visible[0].geometry.x, visible[0].geometry.y);
-        for (const item of visible.slice(1)) context.lineTo(item.geometry.x, item.geometry.y);
+        context.moveTo(fretted[0].geometry.x, fretted[0].geometry.y);
+        for (const item of fretted.slice(1)) context.lineTo(item.geometry.x, item.geometry.y);
         context.stroke();
         context.globalAlpha = 1;
       }
@@ -648,25 +690,40 @@
       let activeNote = null;
       for (const item of visible.reverse()) {
         const { index, note, geometry } = item;
+        const isOpen = note.fret === 0;
         const tail = project(
           width,
           height,
           stringCount - note.string,
-          note.fret,
+          isOpen ? viewStart + viewSpan / 2 : note.fret,
           Math.max(0, note.end_seconds - currentTime),
           viewStart,
           viewSpan
         );
-        const noteWidth = Math.max(17, geometry.fretWidth * 0.68);
-        const noteHeight = Math.max(10, geometry.stringHeight * 0.58);
+        const noteWidth = isOpen
+          ? geometry.right - geometry.left - 4
+          : Math.max(17, geometry.fretWidth * 0.68);
+        const noteHeight = isOpen
+          ? Math.max(4, geometry.stringHeight * 0.22)
+          : Math.max(10, geometry.stringHeight * 0.58);
         const color = STRING_COLORS[note.string - 1];
         context.strokeStyle = color;
         context.globalAlpha = 0.42;
         context.lineWidth = Math.max(3, noteWidth * 0.3);
         context.beginPath();
-        context.moveTo(tail.x, tail.y);
-        context.lineTo(geometry.x, geometry.y);
-        context.stroke();
+        if (isOpen) {
+          context.fillStyle = color;
+          context.moveTo(tail.left + 2, tail.y);
+          context.lineTo(tail.right - 2, tail.y);
+          context.lineTo(geometry.right - 2, geometry.y);
+          context.lineTo(geometry.left + 2, geometry.y);
+          context.closePath();
+          context.fill();
+        } else {
+          context.moveTo(tail.x, tail.y);
+          context.lineTo(geometry.x, geometry.y);
+          context.stroke();
+        }
         context.globalAlpha = 1;
 
         roundedRect(
@@ -688,7 +745,7 @@
           context.stroke();
         }
         context.fillStyle = '#090b0e';
-        context.fillText(String(note.fret), geometry.x, geometry.y + 0.5);
+        if (!isOpen) context.fillText(String(note.fret), geometry.x, geometry.y + 0.5);
         if (geometry.offscreen) {
           context.fillStyle = '#f3f5f7';
           context.beginPath();
@@ -721,7 +778,8 @@
       }
 
       panel.active.textContent = activeNote
-        ? `${comparison.strings[activeNote.string - 1].name} string · fret ${activeNote.fret}`
+        ? `${comparison.strings[activeNote.string - 1].name} string · ${
+          activeNote.fret === 0 ? 'open' : `fret ${activeNote.fret}`}`
         : `frets ${Math.ceil(viewStart)}–${Math.floor(viewEnd)}`;
     }
 
@@ -732,7 +790,12 @@
 
     async function togglePlayback() {
       if (!engine) return;
-      if (engine.playing) engine.pause(); else await engine.play();
+      try {
+        if (engine.playing) engine.pause(); else await engine.play();
+      } catch (error) {
+        dom.status.textContent = `Playback failed: ${error.message}`;
+        dom.status.classList.add('error');
+      }
       updatePlaybackButton();
     }
 
@@ -756,7 +819,6 @@
         setupPanels();
         engine = new PlaybackEngine(comparison.playback_notes);
         await engine.load();
-        engine.duration = Math.max(engine.duration, comparison.duration_seconds);
         dom.timeline.max = String(engine.duration);
         dom.timeline.disabled = false;
         dom.play.disabled = false;
