@@ -167,8 +167,11 @@ the entry for your string count and fingering style, for example
 immediately in a progress window. The string count is included in each entry to
 keep the cascade within Explorer's menu-entry limit.
 
-**ToneLib Only** keeps just the ToneLib `.song` with embedded backing audio;
-intermediate files are generated in temporary storage and removed afterward.
+**ToneLib Only** keeps the ToneLib `.song` with the original recording embedded as
+backing audio, plus an isolated bass listening copy named `<song>.bass.stem.mp3`
+(192 kbps stereo, approximately 7 MB for five minutes). Open the MP3 separately
+to listen to the isolated bass. Intermediate files, including the lossless stem,
+are generated in temporary storage and removed afterward.
 **Debug** keeps all the current outputs: GP5, ToneLib `.song`, editable fingering
 JSON, raw notes, the separated bass stem, diagnostics, and a copy of the original
 music file. Each processing run gets one folder inside this repository's `outputs`

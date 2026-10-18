@@ -176,6 +176,9 @@ def test_recursive_folder_exports_preserve_collections_and_self_contained_projec
     source = tmp_path / "Music folder"
     source.mkdir()
     samples = np.zeros((4410, 2))
+    stem_samples = np.repeat(
+        (0.25 * np.sin(2 * np.pi * 110 * np.arange(4410) / 44100))[:, None], 2, axis=1,
+    )
     (source / "Artist" / "Live album").mkdir(parents=True)
     for name in ("First song.wav", "First song.flac", "Second song.wav",
                  "Artist/Live album/First song.wav"):
@@ -186,7 +189,7 @@ def test_recursive_folder_exports_preserve_collections_and_self_contained_projec
     )
 
     def separate(wav: Path, stem: Path, **kwargs: object) -> dict[str, object]:
-        shutil.copy2(wav, stem)
+        sf.write(stem, stem_samples, 44100, subtype="FLOAT")
         return {}
 
     # Exercise the real conversion, cleanup, draft, GP5, and ToneLib export;
@@ -210,7 +213,13 @@ def test_recursive_folder_exports_preserve_collections_and_self_contained_projec
         "Artist/Live album/First song.bass.song",
     }
     if mode == "tonelib_only":
-        assert set(path for path in output.rglob("*") if path.is_file()) == set(projects)
+        stems = {project.with_suffix(".stem.mp3") for project in projects}
+        assert set(path for path in output.rglob("*") if path.is_file()) == set(projects) | stems
+        for stem in stems:
+            decoded, rate = sf.read(stem)
+            assert rate == 44100
+            assert decoded.shape == stem_samples.shape
+            assert np.sqrt(np.mean(decoded ** 2)) > 0.1
     else:
         import json
 
@@ -221,6 +230,7 @@ def test_recursive_folder_exports_preserve_collections_and_self_contained_projec
             assert Path(debug["result"]["bass_stem"]).is_file()
             assert Path(debug["result"]["raw_notes"]).is_file()
             assert Path(debug["result"]["fingering_draft"]).is_file()
+        assert not list(output.rglob("*.stem.mp3"))
     for project in projects:
         with zipfile.ZipFile(project) as archive:
             assert archive.testzip() is None

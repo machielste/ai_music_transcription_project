@@ -6,6 +6,7 @@ import argparse
 import os
 import queue
 import shutil
+import subprocess
 import tempfile
 import threading
 import tkinter as tk
@@ -115,10 +116,18 @@ def _generate_song(
         if mode == "tonelib_only":
             if result.tonelib_song is None or not result.tonelib_song.is_file():
                 raise RuntimeError("Processing did not create a ToneLib project")
+            if result.bass_stem is None or not result.bass_stem.is_file():
+                raise RuntimeError("Processing did not create a separated bass stem")
+            progress(1.0, "Encoding isolated bass as MP3")
+            encoded_stem = Path(work) / f"{output_stem}.bass.stem.mp3"
+            _encode_bass_stem_mp3(result.bass_stem, encoded_stem)
             final_song = destination / result.tonelib_song.name
             with final_song.open("xb") as output, result.tonelib_song.open("rb") as song:
                 shutil.copyfileobj(song, output)
-            created = f"Created {final_song.name}\n"
+            final_stem = destination / encoded_stem.name
+            with final_stem.open("xb") as output, encoded_stem.open("rb") as stem:
+                shutil.copyfileobj(stem, output)
+            created = f"Created {final_song.name}\nCreated {final_stem.name}\n"
         else:
             created = f"Created {result.output.name}\n"
             if result.tonelib_song:
@@ -128,6 +137,22 @@ def _generate_song(
             + f"{result.note_count} notes · {result.bpm:.3f} BPM"
             + ("\n\nWarnings:\n" + "\n".join(result.warnings) if result.warnings else "")
         )
+
+
+def _encode_bass_stem_mp3(source: Path, output: Path) -> None:
+    """Encode a listening copy; leave the lossless transcription stem untouched."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError("FFmpeg must be available on PATH to encode the bass stem")
+    try:
+        subprocess.run(
+            [ffmpeg, "-nostdin", "-v", "error", "-n", "-i", str(source.resolve()),
+             "-map", "0:a:0", "-vn", "-c:a", "libmp3lame", "-b:a", "192k", str(output)],
+            check=True, capture_output=True,
+        )
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr.decode(errors="replace").strip()
+        raise RuntimeError(f"Bass stem MP3 encoding failed: {detail}") from error
 
 
 def run_job(
