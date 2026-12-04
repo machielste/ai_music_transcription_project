@@ -1,0 +1,383 @@
+"""General note and placement edits applied to a review score.
+
+Edits are deliberately generic: add, delete and change notes. Any musical
+correction is expressed with them; there is no catalogue of error types.
+Each edit is validated on its own and a failed edit never blocks the others.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from itertools import groupby
+from typing import Literal, cast
+
+from bass_transcriber.review.score import (
+    SLOTS_PER_BAR,
+    ScoreNote,
+    SongScore,
+    pitch_name,
+    validate_score,
+)
+from bass_transcriber.tab.fingering import (
+    FINGERING_PROFILES,
+    FingeringCandidate,
+    FingeringEvent,
+    generate_candidates,
+    normalize_profile_name,
+    optimize_fingering,
+)
+from bass_transcriber.tab.timeline import ResolvedTabNote, _assign_distinct_chord_strings
+
+EditOp = Literal["add", "delete", "change"]
+ChangeKind = Literal["added", "removed", "changed", "refingered"]
+_FIELDS = ("pitch", "string", "fret", "start_slot", "end_slot")
+MAX_FRET = 24
+# Notes this close to an edit may be re-fingered; everything else keeps its place.
+REFINGER_MARGIN_SLOTS = SLOTS_PER_BAR
+
+
+@dataclass(frozen=True, slots=True)
+class Edit:
+    op: EditOp
+    note: str | None = None
+    pitch: int | None = None
+    string: int | None = None
+    fret: int | None = None
+    start_slot: int | None = None
+    end_slot: int | None = None
+    comment: str | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class EditOutcome:
+    index: int
+    edit: Edit
+    applied: bool
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class NoteChange:
+    kind: ChangeKind
+    before: ScoreNote | None
+    after: ScoreNote | None
+
+
+@dataclass(frozen=True, slots=True)
+class RevisionResult:
+    score: SongScore
+    outcomes: tuple[EditOutcome, ...]
+    changes: tuple[NoteChange, ...]
+
+    @property
+    def applied_count(self) -> int:
+        return sum(outcome.applied for outcome in self.outcomes)
+
+
+def parse_edits(payload: object) -> list[Edit]:
+    """Strictly read edits from decoded JSON. Unknown fields are rejected."""
+    if not isinstance(payload, list):
+        raise ValueError("edits must be a JSON array")
+    edits: list[Edit] = []
+    for index, item in enumerate(payload, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"edit {index} must be an object")
+        extra = set(item) - {"op", "note", "comment", "reason", *_FIELDS}
+        if extra:
+            raise ValueError(f"edit {index} has unknown fields: {', '.join(sorted(extra))}")
+        op = item.get("op")
+        if op not in ("add", "delete", "change"):
+            raise ValueError(f"edit {index} op must be add, delete or change")
+        values: dict[str, int | None] = {}
+        for key in _FIELDS:
+            value = item.get(key)
+            if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+                raise ValueError(f"edit {index} {key} must be an integer or null")
+            values[key] = value
+        note = item.get("note")
+        comment = item.get("comment")
+        reason = item.get("reason") or ""
+        if note is not None and not isinstance(note, str):
+            raise ValueError(f"edit {index} note must be a note id")
+        if comment is not None and not isinstance(comment, str):
+            raise ValueError(f"edit {index} comment must be a comment id")
+        if not isinstance(reason, str):
+            raise ValueError(f"edit {index} reason must be text")
+        edits.append(Edit(cast(EditOp, op), note=note, comment=comment, reason=reason[:500],
+                          **values))
+    return edits
+
+
+def edit_as_dict(edit: Edit) -> dict[str, object]:
+    return {key: value for key, value in asdict(edit).items() if value not in (None, "")}
+
+
+def apply_edits(
+    score: SongScore,
+    edits: Sequence[Edit],
+    *,
+    profile: str | None,
+    new_id_prefix: str,
+) -> RevisionResult:
+    """Apply edits, re-finger only around them, and describe every change."""
+    notes: dict[str, ScoreNote] = {note.id: note for note in score.notes}
+    open_pitches = dict(score.strings)
+    outcomes: list[EditOutcome] = []
+    touched: list[tuple[int, int]] = []
+    needs_placement: set[str] = set()
+    added = 0
+
+    for index, edit in enumerate(edits, start=1):
+        try:
+            if edit.op == "delete":
+                target = _existing(notes, edit)
+                del notes[target.id]
+                touched.append((target.start_slot, target.end_slot))
+                message = f"deleted {_label(score, target)}"
+            elif edit.op == "add":
+                if edit.note is not None:
+                    raise ValueError("add creates a new note; leave note empty")
+                start, end = _timing(score, edit.start_slot, edit.end_slot)
+                pitch, placement = _pitch_and_placement(open_pitches, edit.pitch,
+                                                        edit.string, edit.fret)
+                added += 1
+                note_id = f"{new_id_prefix}{added}"
+                string, fret = placement or _lowest_fret(pitch, score.strings)
+                new_note = ScoreNote(note_id, pitch, start, end, string, fret,
+                                     pinned=placement is not None)
+                _check_duplicate(notes.values(), new_note)
+                notes[note_id] = new_note
+                if placement is None:
+                    needs_placement.add(note_id)
+                touched.append((start, end))
+                message = f"added {_label(score, new_note)}"
+            else:
+                target = _existing(notes, edit)
+                start, end = _timing(
+                    score,
+                    target.start_slot if edit.start_slot is None else edit.start_slot,
+                    target.end_slot if edit.end_slot is None else edit.end_slot,
+                )
+                pitch = target.pitch if edit.pitch is None else edit.pitch
+                string_value = edit.string
+                fret_value = edit.fret
+                if string_value is None and fret_value is not None:
+                    raise ValueError("give string together with fret")
+                if string_value is not None and fret_value is None:
+                    if string_value not in open_pitches:
+                        raise ValueError(f"string {string_value} does not exist")
+                    fret_value = pitch - open_pitches[string_value]
+                pitch, placement = _pitch_and_placement(open_pitches, pitch,
+                                                        string_value, fret_value)
+                if placement is None and pitch == target.pitch:
+                    string, fret, pinned = target.string, target.fret, target.pinned
+                elif placement is None:
+                    (string, fret), pinned = _lowest_fret(pitch, score.strings), False
+                    needs_placement.add(target.id)
+                else:
+                    (string, fret), pinned = placement, True
+                updated = ScoreNote(target.id, pitch, start, end, string, fret, pinned)
+                if updated == target:
+                    raise ValueError("the change leaves the note as it was")
+                others = [n for n in notes.values() if n.id != target.id]
+                _check_duplicate(others, updated)
+                notes[target.id] = updated
+                touched.extend(((target.start_slot, target.end_slot), (start, end)))
+                if replace(updated, pinned=target.pinned) == target:
+                    message = f"kept {_label(score, target)} where it is (now pinned)"
+                else:
+                    message = f"changed {_label(score, target)} to {_label(score, updated)}"
+            outcomes.append(EditOutcome(index, edit, True, message))
+        except ValueError as error:
+            outcomes.append(EditOutcome(index, edit, False, str(error)))
+
+    revised = _refinger(score, list(notes.values()), touched, needs_placement, profile)
+    validate_score(revised)
+    return RevisionResult(revised, tuple(outcomes), _changes(score, revised))
+
+
+def _existing(notes: Mapping[str, ScoreNote], edit: Edit) -> ScoreNote:
+    if edit.note is None:
+        raise ValueError(f"{edit.op} needs the id of an existing note")
+    try:
+        return notes[edit.note]
+    except KeyError:
+        raise ValueError(f"note {edit.note} does not exist in this version") from None
+
+
+def _timing(score: SongScore, start: int | None, end: int | None) -> tuple[int, int]:
+    if start is None or end is None:
+        raise ValueError("start_slot and end_slot are required")
+    if not 0 <= start < end <= score.total_slots:
+        raise ValueError(
+            f"timing {start}-{end} must satisfy 0 <= start_slot < end_slot <= "
+            f"{score.total_slots}"
+        )
+    return start, end
+
+
+def _pitch_and_placement(
+    open_pitches: Mapping[int, int],
+    pitch: int | None,
+    string: int | None,
+    fret: int | None,
+) -> tuple[int, tuple[int, int] | None]:
+    if (string is None) != (fret is None):
+        raise ValueError("give string and fret together")
+    placement: tuple[int, int] | None = None
+    if string is not None and fret is not None:
+        if string not in open_pitches:
+            raise ValueError(f"string {string} does not exist on this bass")
+        if not 0 <= fret <= MAX_FRET:
+            raise ValueError(f"fret {fret} is outside 0-{MAX_FRET}")
+        sounding = open_pitches[string] + fret
+        if pitch is not None and pitch != sounding:
+            raise ValueError(
+                f"string {string} fret {fret} sounds {pitch_name(sounding)} (MIDI {sounding}), "
+                f"not {pitch_name(pitch)} (MIDI {pitch})"
+            )
+        pitch, placement = sounding, (string, fret)
+    if pitch is None:
+        raise ValueError("give a pitch, or a string and fret")
+    if not any(0 <= pitch - open_pitch <= MAX_FRET for open_pitch in open_pitches.values()):
+        raise ValueError(f"{pitch_name(pitch)} (MIDI {pitch}) cannot be played on this bass")
+    return pitch, placement
+
+
+def _lowest_fret(pitch: int, strings: Sequence[tuple[int, int]]) -> tuple[int, int]:
+    candidates = generate_candidates(pitch, strings=strings, fret_count=MAX_FRET)
+    best = min(candidates, key=lambda c: (c.fret, c.string))
+    return best.string, best.fret
+
+
+def _check_duplicate(existing: Iterable[ScoreNote], note: ScoreNote) -> None:
+    for other in existing:
+        if other.pitch == note.pitch and other.start_slot == note.start_slot:
+            raise ValueError(f"{pitch_name(note.pitch)} already starts at slot {note.start_slot}")
+
+
+def _label(score: SongScore, note: ScoreNote) -> str:
+    return (
+        f"{pitch_name(note.pitch)} ({score.string_name(note.string)} string fret {note.fret}) "
+        f"at {score.position(note.start_slot)}"
+    )
+
+
+def _refinger(
+    score: SongScore,
+    notes: list[ScoreNote],
+    touched: Sequence[tuple[int, int]],
+    needs_placement: set[str],
+    profile: str | None,
+) -> SongScore:
+    """Trim sustains through new attacks and re-finger the edited neighbourhood."""
+    notes.sort(key=lambda n: (n.start_slot, n.pitch, n.string))
+    windows = [
+        (start - REFINGER_MARGIN_SLOTS, end + REFINGER_MARGIN_SLOTS) for start, end in touched
+    ]
+
+    def in_window(note: ScoreNote) -> bool:
+        return any(note.start_slot < high and note.end_slot > low for low, high in windows)
+
+    # A new attack ends the previous notes, as in generated scores; chords stay.
+    onsets = sorted({n.start_slot for n in notes})
+    following = dict(zip(onsets, onsets[1:], strict=False))
+    trimmed: list[ScoreNote] = []
+    for note in notes:
+        next_onset = following.get(note.start_slot)
+        if next_onset is not None and note.end_slot > next_onset and in_window(note):
+            note = replace(note, end_slot=next_onset)
+        trimmed.append(note)
+    notes = trimmed
+
+    free = {
+        index for index, note in enumerate(notes)
+        if not note.pinned and (note.id in needs_placement or in_window(note))
+    }
+    if not free:
+        return replace(score, notes=tuple(notes))
+
+    groups = [
+        [index for index, _ in group]
+        for _, group in groupby(enumerate(notes), key=lambda item: item[1].start_slot)
+    ]
+    backbone = [min(group, key=lambda index: (notes[index].pitch, index)) for group in groups]
+    placements: dict[int, tuple[int, int]] = {}
+    if profile is None:
+        for index in free:
+            placements[index] = _lowest_fret(notes[index].pitch, score.strings)
+    else:
+        events = [
+            FingeringEvent(notes[i].pitch, notes[i].start_slot, notes[i].end_slot)
+            for i in backbone
+        ]
+        fixed = {
+            position: FingeringCandidate(notes[i].string, notes[i].fret)
+            for position, i in enumerate(backbone)
+            if i not in free
+        }
+        chosen = optimize_fingering(
+            events,
+            profile,
+            strings=score.strings,
+            seconds_per_slot=score.mean_seconds_per_slot,
+            fixed=fixed,
+        )
+        for position, i in enumerate(backbone):
+            if i in free:
+                placements[i] = (chosen[position].string, chosen[position].fret)
+        for index in free - set(backbone):
+            note = notes[index]
+            if note.id in needs_placement:
+                placements[index] = _lowest_fret(note.pitch, score.strings)
+
+    for index, (string, fret) in placements.items():
+        notes[index] = replace(notes[index], string=string, fret=fret)
+
+    # Resolve string collisions only in chords that contain a movable note.
+    chord_profile = (
+        FINGERING_PROFILES[normalize_profile_name(profile)]
+        if profile is not None and len(score.strings) == 5
+        else None
+    )
+    for group in groups:
+        if len(group) < 2 or not any(index in free for index in group):
+            continue
+        chord = [
+            ResolvedTabNote(notes[i].pitch, notes[i].start_slot, notes[i].end_slot,
+                            notes[i].string, notes[i].fret)
+            for i in group
+        ]
+        resolved = _assign_distinct_chord_strings(chord, score.strings, chord_profile)
+        for i, placed in zip(group, resolved, strict=True):
+            notes[i] = replace(notes[i], string=placed.string, fret=placed.fret)
+    return replace(score, notes=tuple(notes))
+
+
+def _changes(before: SongScore, after: SongScore) -> tuple[NoteChange, ...]:
+    old = {note.id: note for note in before.notes}
+    new = {note.id: note for note in after.notes}
+    changes: list[NoteChange] = []
+    for note_id, note in old.items():
+        if note_id not in new:
+            changes.append(NoteChange("removed", note, None))
+    for note_id, note in new.items():
+        previous = old.get(note_id)
+        if previous is None:
+            changes.append(NoteChange("added", None, note))
+        elif (previous.pitch, previous.start_slot, previous.end_slot) != (
+            note.pitch, note.start_slot, note.end_slot
+        ):
+            changes.append(NoteChange("changed", previous, note))
+        elif (previous.string, previous.fret) != (note.string, note.fret):
+            changes.append(NoteChange("refingered", previous, note))
+    changes.sort(key=_change_slot)
+    return tuple(changes)
+
+
+def _change_slot(change: NoteChange) -> int:
+    note = change.after or change.before
+    assert note is not None
+    return note.start_slot

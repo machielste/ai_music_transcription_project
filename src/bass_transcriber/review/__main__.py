@@ -1,0 +1,90 @@
+"""Command line used by the tab player: ``python -m bass_transcriber.review``.
+
+Every command prints one JSON object on stdout. ``revise`` also prints
+progress lines first: ``{"event": "progress", "message": ...}``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from bass_transcriber.review.session import ReviewSession
+
+
+def _emit(document: dict[str, Any]) -> None:
+    # ASCII-only JSON survives any console or pipe encoding on Windows.
+    sys.stdout.write(json.dumps(document) + "\n")
+    sys.stdout.flush()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m bass_transcriber.review",
+                                     description="Review and revise generated bass projects")
+    commands = parser.add_subparsers(dest="command", required=True)
+    status = commands.add_parser("status", help="describe a song's review session")
+    status.add_argument("song", type=Path)
+    comment = commands.add_parser("comment", help="add or delete a comment")
+    actions = comment.add_subparsers(dest="action", required=True)
+    add = actions.add_parser("add")
+    add.add_argument("song", type=Path)
+    add.add_argument("--version", type=int, required=True)
+    add.add_argument("--time", type=float, required=True)
+    add.add_argument("--text", required=True)
+    delete = actions.add_parser("delete")
+    delete.add_argument("song", type=Path)
+    delete.add_argument("id")
+    revise = commands.add_parser("revise", help="run an AI pass over pending comments")
+    revise.add_argument("song", type=Path)
+    revise.add_argument("--version", type=int, required=True)
+    revise.add_argument("--comments", nargs="*", help="comment ids (default: all pending)")
+    apply = commands.add_parser("apply", help="apply an edits JSON file without AI")
+    apply.add_argument("song", type=Path)
+    apply.add_argument("--version", type=int, required=True)
+    apply.add_argument("--edits", type=Path, required=True)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        song: Path = args.song
+        if not song.is_file():
+            raise ValueError(f"song not found: {song}")
+        if args.command == "status":
+            session_exists = ReviewSession.exists_for(song)
+            _emit({"ok": True, "status": ReviewSession.open(song).status()
+                   if session_exists else None})
+        elif args.command == "comment" and args.action == "add":
+            session = ReviewSession.open(song)
+            _emit({"ok": True, "comment": session.add_comment(args.version, args.time, args.text),
+                   "status": session.status()})
+        elif args.command == "comment":
+            session = ReviewSession.open(song, create=False)
+            session.delete_comment(args.id)
+            _emit({"ok": True, "status": session.status()})
+        elif args.command == "revise":
+            from bass_transcriber.review.agent import revise
+
+            session = ReviewSession.open(song, create=False)
+            result = revise(session, args.version, args.comments,
+                            progress=lambda message: _emit({"event": "progress",
+                                                            "message": message}))
+            _emit({"ok": True, "event": "done", "result": result, "status": session.status()})
+        else:
+            from bass_transcriber.review.agent import apply_manual_edits
+
+            session = ReviewSession.open(song)
+            result = apply_manual_edits(session, args.version, args.edits)
+            _emit({"ok": True, "result": result, "status": session.status()})
+        return 0
+    except Exception as error:  # Report every failure as JSON for the player.
+        _emit({"ok": False, "error": str(error) or type(error).__name__})
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

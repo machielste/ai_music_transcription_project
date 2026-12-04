@@ -152,6 +152,7 @@ def optimize_fingering(
     seconds_per_slot: float = 0.0625,
     enforce_repeated_phrases: bool = True,
     profile_override: FingeringProfile | None = None,
+    fixed: Mapping[int, FingeringCandidate] | None = None,
 ) -> list[FingeringCandidate]:
     """Choose a playable path while tracking the fretting hand independently.
 
@@ -160,6 +161,10 @@ def optimize_fingering(
     pitch/rhythm phrases are locked to one candidate pattern in a second pass.
     A profile override allows controlled experiments without registering a new
     production policy or changing the shared profile dictionary.
+
+    ``fixed`` maps event indices to placements that must be kept, such as
+    placements chosen during review. The remaining events are optimized around
+    them, and repeated-phrase locking never overrides a fixed placement.
     """
     if not events:
         return []
@@ -181,11 +186,26 @@ def optimize_fingering(
         profile = replace(profile, upper_b_string_penalty=0.0)
 
     states = _generate_search_states(events, strings)
+    if fixed:
+        for index, candidate in fixed.items():
+            if not 0 <= index < len(events):
+                raise ValueError(f"fixed placement index {index} is out of range")
+            kept = tuple(state for state in states[index] if state.candidate == candidate)
+            if not kept:
+                raise ValueError(
+                    f"fixed placement string {candidate.string} fret {candidate.fret} "
+                    f"cannot play MIDI pitch {events[index].pitch}"
+                )
+            states[index] = kept
     base_path, _ = _search(events, states, profile, seconds_per_slot)
     if not enforce_repeated_phrases:
         return [state.candidate for state in base_path]
 
-    locks = _repeated_phrase_locks(events, base_path)
+    locks = {
+        index: candidate
+        for index, candidate in _repeated_phrase_locks(events, base_path).items()
+        if not fixed or index not in fixed
+    }
     if not locks:
         return [state.candidate for state in base_path]
 

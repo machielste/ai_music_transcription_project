@@ -1,0 +1,432 @@
+"""Comment-driven review sessions: score round trips, edits, versions and AI passes."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from bass_transcriber.review import agent
+from bass_transcriber.review.__main__ import main as review_cli
+from bass_transcriber.review.edits import Edit, apply_edits, parse_edits
+from bass_transcriber.review.score import (
+    read_song_score,
+    validate_score,
+    write_song_score,
+)
+from bass_transcriber.review.session import ReviewSession, session_dir_for
+from bass_transcriber.review.tools import ReviewTools, find_similar
+from bass_transcriber.tab import FingeringCandidate, FingeringEvent, optimize_fingering
+
+AUDIO = b"unchanged audio bytes" * 50
+STRINGS = (
+    '<String id="1" tuning="43"/><String id="2" tuning="38"/>'
+    '<String id="3" tuning="33"/><String id="4" tuning="28"/>'
+)
+
+
+def _bar(number: int, beats: str) -> str:
+    return f'<Bar id="{number}">{beats}<Beats/></Bar>'
+
+
+def _note(duration: int, *notes: tuple[int, int, bool]) -> str:
+    inner = "".join(
+        f'<Note fret="{fret}" string="{string}"{" tied=\"yes\"" if tied else ""}/>'
+        for string, fret, tied in notes
+    )
+    return f'<Beat duration="{duration}" dyn="mf">{inner}</Beat>'
+
+
+def _rest(duration: int) -> str:
+    return f'<Beat duration="{duration}" dyn="mf"/>'
+
+
+# Bar 1: A1 quarter, rest, a tied C#2 (8th + 8th), E2+A2 double stop (half).
+# Bars 2-5: the same four-quarter-note riff each bar, bar 5 a tone higher.
+RIFF = (
+    _note(4, (4, 5, False)) + _note(4, (3, 4, False))
+    + _note(4, (3, 7, False)) + _note(4, (2, 5, False))
+)
+RIFF_UP = (
+    _note(4, (4, 7, False)) + _note(4, (3, 6, False))
+    + _note(4, (3, 9, False)) + _note(4, (2, 7, False))
+)
+BARS = [
+    _bar(1, _note(4, (3, 0, False)) + _rest(4) + _note(8, (3, 4, False))
+         + _note(8, (3, 4, True)) + _note(4, (2, 2, False), (1, 2, False))),
+    _bar(2, RIFF), _bar(3, RIFF), _bar(4, RIFF), _bar(5, RIFF_UP), _bar(6, _rest(1)),
+]
+
+
+PREAMBLE = '<Clef value="2"/><KeySign value="0"/>'
+
+
+def make_song(path: Path, *, tempos: tuple[int, ...] = (120,) * 6, bars: list[str] = BARS,
+              signature: str = '<time_sign numerator="4" duration="4"/>') -> Path:
+    headers = "".join(
+        f'<Bar id="{i}" jam_set="0" tempo="{tempo}">{signature if i == 1 else ""}</Bar>'
+        for i, tempo in enumerate(tempos, start=1)
+    )
+    xml = (
+        "<Score><info><name>Example - Bass</name></info>"
+        f"<BarIndex>{headers}</BarIndex><Tracks><Track name=\"Bass\" mute=\"1\">"
+        f"<Strings>{STRINGS}</Strings><Bars>"
+        + "".join(bars).replace('<Bar id="1">', f'<Bar id="1">{PREAMBLE}', 1)
+        + "</Bars></Track></Tracks><Backing_track1 mute=\"0\"><audio><name>song.mp3</name>"
+        "<data_file>audio/abc.snd</data_file></audio></Backing_track1></Score>"
+    )
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("version.info", b"3.1\0", compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("audio/abc.snd", AUDIO, compress_type=zipfile.ZIP_STORED)
+        archive.writestr("plg_set_list.dat", b"settings", compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("the_song.dat", xml.encode() + b"\0", compress_type=zipfile.ZIP_DEFLATED)
+    return path
+
+
+@pytest.fixture
+def song(tmp_path: Path) -> Path:
+    folder = tmp_path / "Example.4-string.combined"
+    folder.mkdir()
+    return make_song(folder / "Example.bass.song")
+
+
+# Score model
+
+
+def test_score_reads_ties_chords_and_rests(song: Path) -> None:
+    score = read_song_score(song)
+    first = [(n.pitch, n.start_slot, n.end_slot, n.string, n.fret) for n in score.notes[:4]]
+    assert first == [(33, 0, 8, 3, 0), (37, 16, 24, 3, 4), (40, 24, 32, 2, 2), (45, 24, 32, 1, 2)]
+    assert [n.id for n in score.notes[:3]] == ["n1", "n2", "n3"]
+    assert score.tuning_name == "EADG" and score.total_slots == 6 * 32
+
+
+def test_round_trip_keeps_notes_and_copies_other_entries_byte_for_byte(
+    song: Path, tmp_path: Path,
+) -> None:
+    score = read_song_score(song)
+    output = tmp_path / "copy.song"
+    write_song_score(song, score, output)
+    assert read_song_score(output).notes == score.notes
+    with zipfile.ZipFile(song) as before, zipfile.ZipFile(output) as after:
+        assert before.namelist() == after.namelist()
+        for name in before.namelist():
+            if name != "the_song.dat":
+                assert before.read(name) == after.read(name)
+        assert after.getinfo("audio/abc.snd").compress_type == zipfile.ZIP_STORED
+    with pytest.raises(FileExistsError):
+        write_song_score(song, score, output)
+
+
+def test_seconds_follow_each_bars_tempo(tmp_path: Path) -> None:
+    score = read_song_score(make_song(tmp_path / "t.song", tempos=(120, 60, 120, 120, 120, 120)))
+    assert score.seconds_at(32) == pytest.approx(2.0)
+    assert score.seconds_at(48) == pytest.approx(4.0)  # Half a 60 BPM bar.
+    assert score.slot_at(4.0) == pytest.approx(48)
+    assert score.position(0) == "bar 1 beat 1"
+    assert score.position(45) == "bar 2 beat 2 +5/8"
+
+
+@pytest.mark.parametrize(
+    ("bars", "signature", "message"),
+    [
+        ([_bar(1, '<Beat duration="4" dotted="1"/>' + _rest(4) + _rest(2))], None, "plain"),
+        ([_bar(1, _rest(2))], None, "complete"),
+        ([_bar(1, _rest(1))], '<time_sign numerator="3" duration="4"/>', "4/4"),
+    ],
+)
+def test_unsupported_notation_is_rejected(
+    tmp_path: Path, bars: list[str], signature: str | None, message: str,
+) -> None:
+    kwargs: dict[str, Any] = {"tempos": (120,), "bars": bars}
+    if signature:
+        kwargs["signature"] = signature
+    with pytest.raises(ValueError, match=message):
+        read_song_score(make_song(tmp_path / "bad.song", **kwargs))
+
+
+# Edits and re-fingering
+
+
+def test_edits_apply_independently_and_report_each_change(song: Path) -> None:
+    score = read_song_score(song)
+    result = apply_edits(score, [
+        Edit("delete", note="n1"),
+        Edit("add", pitch=38, start_slot=4, end_slot=8),
+        Edit("change", note="n2", string=4, fret=9),
+        Edit("change", note="n2", string=4, fret=8),  # E string fret 8 is not C#2.
+        Edit("delete", note="n999"),
+    ], profile="balanced", new_id_prefix="v2-")
+    applied = [o.applied for o in result.outcomes]
+    assert applied == [True, True, True, False, False]
+    assert "sounds C2" in result.outcomes[3].message
+    kinds = {(c.kind, (c.after or c.before).id) for c in result.changes}  # type: ignore
+    assert ("removed", "n1") in kinds and ("added", "v2-1") in kinds
+    moved = next(n for n in result.score.notes if n.id == "n2")
+    assert (moved.string, moved.fret, moved.pinned) == (4, 9, True)
+    validate_score(result.score)
+
+
+def test_a_new_attack_ends_the_note_sounding_through_it(song: Path) -> None:
+    score = read_song_score(song)
+    result = apply_edits(score, [Edit("add", pitch=40, start_slot=20, end_slot=24)],
+                         profile="balanced", new_id_prefix="x")
+    tied = next(n for n in result.score.notes if n.id == "n2")
+    assert (tied.start_slot, tied.end_slot) == (16, 20)
+
+
+def test_refingering_stays_near_the_edit_and_keeps_pinned_notes(song: Path) -> None:
+    score = read_song_score(song)
+    # Bar 4's A1 moves to the open A string and is pinned there.
+    pinned = apply_edits(score, [Edit("change", note="n13", string=3, fret=0)],
+                         profile="balanced", new_id_prefix="a").score
+    far_before = [n for n in pinned.notes if n.start_slot < 96]
+    result = apply_edits(pinned, [Edit("change", note="n17", pitch=36)],
+                         profile="balanced", new_id_prefix="b")
+    assert result.applied_count == 1
+    assert [n for n in result.score.notes if n.start_slot < 96] == far_before
+    kept = next(n for n in result.score.notes if n.id == "n13")
+    assert (kept.string, kept.fret, kept.pinned) == (3, 0, True)
+
+
+def test_fixed_placements_constrain_the_optimizer() -> None:
+    events = [FingeringEvent(43, 0, 4), FingeringEvent(45, 4, 8), FingeringEvent(47, 8, 12)]
+    fixed = {1: FingeringCandidate(2, 7)}
+    path = optimize_fingering(events, "balanced", fixed=fixed)
+    assert path[1] == FingeringCandidate(2, 7)
+    with pytest.raises(ValueError, match="cannot play"):
+        optimize_fingering(events, "balanced", fixed={0: FingeringCandidate(1, 5)})
+
+
+def test_edit_parsing_rejects_unknown_fields() -> None:
+    assert parse_edits([{"op": "delete", "note": "n1"}]) == [Edit("delete", note="n1")]
+    with pytest.raises(ValueError, match="unknown fields"):
+        parse_edits([{"op": "delete", "note": "n1", "velocity": 3}])
+
+
+# Tools
+
+
+def test_find_similar_reports_repeats_and_transpositions(song: Path) -> None:
+    score = read_song_score(song)
+    riff = [n.id for n in score.notes if 32 <= n.start_slot < 64]
+    exact = find_similar(score, riff, transposed=False)
+    assert [o["position"] for o in exact] == ["bar 2 beat 1", "bar 3 beat 1", "bar 4 beat 1"]
+    shifted = find_similar(score, riff, transposed=True)
+    assert shifted[-1]["transposition_semitones"] == 2
+
+
+def test_check_edits_is_a_dry_run(song: Path) -> None:
+    session = ReviewSession.open(song)
+    tools = ReviewTools(session, 1)
+    files = sorted(p.name for p in session.root.rglob("*"))
+    report = tools.call("check_edits", {"edits": [{"op": "delete", "note": "n1", "pitch": None}]})
+    assert report["edits"][0]["applied"] and report["changes"][0]["kind"] == "removed"
+    assert sorted(p.name for p in session.root.rglob("*")) == files
+
+
+def test_tool_server_speaks_mcp_over_stdio(song: Path) -> None:
+    session = ReviewSession.open(song)
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": "notes_in_range", "arguments": {"start_seconds": 0, "end_seconds": 1}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+         "params": {"name": "find_similar", "arguments": {"note_ids": ["n1"]}}},
+    ]
+    completed = subprocess.run(
+        [sys.executable, "-m", "bass_transcriber.review.tools", "--session", str(session.root),
+         "--version", "1"],
+        input="\n".join(json.dumps(r) for r in requests) + "\n",
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    replies = [json.loads(line) for line in completed.stdout.splitlines()]
+    assert [r["id"] for r in replies] == [1, 2, 3, 4]
+    assert replies[0]["result"]["protocolVersion"] == "2025-06-18"
+    assert {t["name"] for t in replies[1]["result"]["tools"]} >= {"audio_evidence", "check_edits"}
+    notes = json.loads(replies[2]["result"]["content"][0]["text"])["notes"]
+    assert [n["id"] for n in notes] == ["n1"]
+    assert replies[3]["result"]["isError"] is True
+
+
+# Sessions, the command line and AI passes
+
+
+def _cli(capsys: pytest.CaptureFixture[str], *arguments: str) -> dict[str, Any]:
+    code = review_cli(list(arguments))
+    output: dict[str, Any] = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert (code == 0) == output["ok"], output
+    return output
+
+
+def test_comments_and_manual_versions_never_touch_the_original(
+    song: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    digest = hashlib.sha256(song.read_bytes()).hexdigest()
+    assert _cli(capsys, "status", str(song))["status"] is None
+    added = _cli(capsys, "comment", "add", str(song), "--version", "1", "--time", "2.5",
+                 "--text", "too many notes here")
+    comment = added["comment"]
+    assert comment["position"] == "bar 2 beat 2"
+    assert added["status"]["profile"] == "combined"  # From the run folder name.
+    edits = tmp_path / "edits.json"
+    edits.write_text(json.dumps([{"op": "delete", "note": "n1"}]))
+    applied = _cli(capsys, "apply", str(song), "--version", "1", "--edits", str(edits))
+    assert applied["result"]["version"] == 2
+    version = applied["status"]["versions"][1]
+    assert version["changes"][0]["kind"] == "removed"
+    assert version["changes"][0]["before"]["lane"] == 1  # A string, zero = lowest.
+    assert Path(version["song"]).name == "Example.bass.v2.song"
+    assert read_song_score(Path(version["song"])).notes[0].pitch == 37
+    # A version file finds the same session.
+    assert session_dir_for(Path(version["song"])) == session_dir_for(song)
+    _cli(capsys, "comment", "delete", str(song), comment["id"])
+    assert _cli(capsys, "status", str(song))["status"]["comments"] == []
+    assert hashlib.sha256(song.read_bytes()).hexdigest() == digest
+
+
+def test_revise_writes_a_version_with_replies(song: Path) -> None:
+    session = ReviewSession.open(song)
+    comment = session.add_comment(1, 2.9, "the riff in bar two should start an octave up")
+    seen: dict[str, Any] = {}
+
+    def runner(folder: Path, prompt: str, tools: dict[str, Any], progress: Any) -> dict[str, Any]:
+        seen.update(prompt=prompt, tools=tools)
+        progress("Listening to the bass 0:01.0-0:03.0")
+        return {
+            "summary": "Raised the first riff note an octave",
+            "replies": [{"comment": comment["id"], "status": "done", "reply": "Raised it."},
+                        {"comment": "c-unknown", "status": "done", "reply": "ignored"}],
+            "edits": [{"op": "change", "note": "n5", "pitch": 40, "string": None,
+                       "comment": comment["id"], "reason": "octave"},
+                      {"op": "delete", "note": "n404", "comment": comment["id"]}],
+        }
+
+    messages: list[str] = []
+    result = agent.revise(session, 1, runner=runner, progress=messages.append)
+    assert result["state"] == "done" and result["version"] == 2
+    assert result["failed_edits"][0]["edit"] == 2
+    assert "the riff in bar two" in seen["prompt"] and "n5" in seen["prompt"]
+    assert seen["tools"]["mcpServers"]["review"]["args"][-4:-2] == ["--version", "1"]
+    assert "Listening to the bass 0:01.0-0:03.0" in messages
+    status = session.status()
+    assert status["comments"][0]["status"] == "addressed"
+    assert status["versions"][1]["replies"] == [
+        {"comment": comment["id"], "status": "done", "reply": "Raised it."}
+    ]
+    assert status["job"]["state"] == "done"
+    assert next(n for n in session.version_score(2).notes if n.id == "n5").pitch == 40
+    # The next pass on version 2 sees the earlier round.
+    session.add_comment(2, 4.0, "good, now the same for bar three")
+    prompt = agent.build_prompt(session, session.version_score(2), 2,
+                                [c for c in session.comments() if c["status"] == "pending"])
+    assert "Raised it." in prompt and "Version 2 (from version 1)" in prompt
+
+
+def test_a_pass_without_changes_keeps_comments_pending(song: Path) -> None:
+    session = ReviewSession.open(song)
+    session.add_comment(1, 1.0, "something sounds off")
+
+    def runner(*_: Any) -> dict[str, Any]:
+        return {"summary": "", "edits": [], "replies": [
+            {"comment": session.comments()[0]["id"], "status": "question",
+             "reply": "Which note do you mean?"}]}
+
+    result = agent.revise(session, 1, runner=runner)
+    assert result["state"] == "no_changes" and result["replies"][0]["status"] == "question"
+    assert session.comments()[0]["status"] == "pending"
+    assert session.version_numbers() == [1]
+
+
+def test_failed_pass_releases_the_lock(song: Path) -> None:
+    session = ReviewSession.open(song)
+    session.add_comment(1, 1.0, "fix it")
+
+    def runner(*_: Any) -> dict[str, Any]:
+        raise RuntimeError("Claude ended without an answer")
+
+    with pytest.raises(RuntimeError):
+        agent.revise(session, 1, runner=runner)
+    job = session.job()
+    assert job is not None and job["state"] == "failed"
+    session.begin_job(1, [])  # Not blocked by the failed pass.
+
+
+def test_claude_runs_with_only_the_review_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+    stream = [
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "mcp__review__audio_evidence",
+             "input": {"start_seconds": 61.5, "end_seconds": 70}},
+            {"type": "tool_use", "name": "Unknown", "input": {}}]}},
+        {"type": "result", "is_error": False,
+         "structured_output": {"summary": "s", "replies": [], "edits": []}},
+    ]
+
+    class FakeProcess:
+        def __init__(self, command: list[str], **_: Any) -> None:
+            calls.append(command)
+            self.stdin = io.StringIO()
+            self.stdout = io.StringIO("".join(json.dumps(e) + "\n" for e in stream))
+
+        def wait(self) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(agent.subprocess, "Popen", FakeProcess)
+    monkeypatch.setenv("BASS_REVIEW_CLAUDE", "claude-test")
+    monkeypatch.delenv("BASS_REVIEW_MODEL", raising=False)
+    messages: list[str] = []
+    answer = agent.run_claude(tmp_path, "prompt", {"mcpServers": {}}, messages.append)
+    assert answer == {"summary": "s", "replies": [], "edits": []}
+    command = calls[0]
+    assert command[:2] == ["claude-test", "-p"]
+    assert command[command.index("--tools") + 1] == ""
+    assert command[command.index("--allowedTools") + 1] == "mcp__review"
+    assert "--strict-mcp-config" in command and "--json-schema" in command
+    assert messages == ["Listening to the bass 1:01.5–1:10.0"]
+    assert json.loads((tmp_path / "mcp.json").read_text()) == {"mcpServers": {}}
+
+
+def test_audio_evidence_finds_attacks_and_their_pitch(song: Path) -> None:
+    import numpy as np
+
+    from bass_transcriber.review.evidence import SAMPLE_RATE, analyze
+
+    score = read_song_score(song)
+    time = np.arange(int(SAMPLE_RATE * 2.0)) / SAMPLE_RATE
+    samples = np.zeros_like(time)
+    for start, frequency in ((0.1, 55.0), (1.0, 82.41)):  # A1, then E2
+        segment = (time >= start) & (time < start + 0.8)
+        local = time[segment] - start
+        tone = sum(np.sin(2 * np.pi * frequency * k * local) / k for k in range(1, 6))
+        samples[segment] = tone * np.exp(-3 * local)
+    result = analyze(samples.astype(np.float32), 0.0, score, [])
+    found = [{p["midi"] for p in onset["pitches"]} for onset in result["onsets"]]
+    assert any(33 in pitches for pitches in found)
+    assert any(40 in pitches for pitches in found)
+
+
+def test_sessions_need_a_supported_song(tmp_path: Path) -> None:
+    song = make_song(tmp_path / "x.song", tempos=(120,), bars=[_bar(1, _rest(2))])
+    with pytest.raises(ValueError):
+        ReviewSession.open(song)
+    assert not session_dir_for(song).exists()
+
