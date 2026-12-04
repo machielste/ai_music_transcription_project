@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ from bass_transcriber.review.score import (
     write_song_score,
 )
 from bass_transcriber.review.session import ReviewSession, session_dir_for
-from bass_transcriber.review.tools import ReviewTools, find_similar
+from bass_transcriber.review.tools import ReviewTools, bar_view
 from bass_transcriber.tab import FingeringCandidate, FingeringEvent, optimize_fingering
 
 AUDIO = b"unchanged audio bytes" * 50
@@ -214,13 +215,19 @@ def test_edit_parsing_rejects_unknown_fields() -> None:
 # Tools
 
 
-def test_find_similar_reports_repeats_and_transpositions(song: Path) -> None:
+def test_bar_view_makes_repeated_bars_read_alike(song: Path) -> None:
     score = read_song_score(song)
-    riff = [n.id for n in score.notes if 32 <= n.start_slot < 64]
-    exact = find_similar(score, riff, transposed=False)
-    assert [o["position"] for o in exact] == ["bar 2 beat 1", "bar 3 beat 1", "bar 4 beat 1"]
-    shifted = find_similar(score, riff, transposed=True)
-    assert shifted[-1]["transposition_semitones"] == 2
+    notes = tuple(
+        replace(n, string=3, fret=0, pinned=True) if n.id == "n13" else n for n in score.notes
+    )
+    lines = bar_view(replace(score, notes=notes)).splitlines()
+    assert lines[0] == "b1 0:00.0 | 1:A1@A0/8 3:C#2@A4/8 4:E2@D2/8 4:A2@G2/8 | n1 n2 n3 n4"
+    music = [line.split(" | ")[1] for line in lines[1:5]]
+    assert music[0] == music[1] == "1:A1@E5/8 2:C#2@A4/8 3:E2@A7/8 4:G2@D5/8"
+    assert music[2].startswith("1:A1@A0*/8")  # Pinned placements are marked.
+    assert music[3].startswith("1:B1@E7/8")  # The transposed repeat reads alike too.
+    assert lines[1].endswith("| n5 n6 n7 n8")
+    assert lines[5] == "b6 0:10.0 | -"
 
 
 def test_check_edits_is_a_dry_run(song: Path) -> None:
@@ -253,10 +260,11 @@ def test_tool_server_speaks_mcp_over_stdio(song: Path) -> None:
     replies = [json.loads(line) for line in completed.stdout.splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3, 4]
     assert replies[0]["result"]["protocolVersion"] == "2025-06-18"
-    assert {t["name"] for t in replies[1]["result"]["tools"]} >= {"audio_evidence", "check_edits"}
+    assert {t["name"] for t in replies[1]["result"]["tools"]} == {
+        "notes_in_range", "audio_evidence", "model_notes", "check_edits"}
     notes = json.loads(replies[2]["result"]["content"][0]["text"])["notes"]
     assert [n["id"] for n in notes] == ["n1"]
-    assert replies[3]["result"]["isError"] is True
+    assert replies[3]["result"]["isError"] is True  # The repeat finder was removed.
 
 
 # Sessions, the command line and AI passes
@@ -317,6 +325,8 @@ def test_revise_writes_a_version_with_replies(song: Path) -> None:
     assert result["state"] == "done" and result["version"] == 2
     assert result["failed_edits"][0]["edit"] == 2
     assert "the riff in bar two" in seen["prompt"] and "n5" in seen["prompt"]
+    # The whole song is in the prompt, through the last bar with notes.
+    assert "b5 0:08.0 | 1:B1@E7/8" in seen["prompt"]
     assert seen["tools"]["mcpServers"]["review"]["args"][-4:-2] == ["--version", "1"]
     assert "Listening to the bass 0:01.0-0:03.0" in messages
     status = session.status()
@@ -393,6 +403,7 @@ def test_claude_runs_with_only_the_review_tools(
     monkeypatch.setattr(agent.subprocess, "Popen", FakeProcess)
     monkeypatch.setenv("BASS_REVIEW_CLAUDE", "claude-test")
     monkeypatch.delenv("BASS_REVIEW_MODEL", raising=False)
+    monkeypatch.delenv("BASS_REVIEW_EFFORT", raising=False)
     messages: list[str] = []
     answer = agent.run_claude(tmp_path, "prompt", {"mcpServers": {}}, messages.append)
     assert answer == {"summary": "s", "replies": [], "edits": []}
@@ -401,8 +412,12 @@ def test_claude_runs_with_only_the_review_tools(
     assert command[command.index("--tools") + 1] == ""
     assert command[command.index("--allowedTools") + 1] == "mcp__review"
     assert "--strict-mcp-config" in command and "--json-schema" in command
+    assert command[command.index("--effort") + 1] == "high"
     assert messages == ["Listening to the bass 1:01.5–1:10.0"]
     assert json.loads((tmp_path / "mcp.json").read_text()) == {"mcpServers": {}}
+    monkeypatch.setenv("BASS_REVIEW_EFFORT", "default")
+    agent.run_claude(tmp_path, "prompt", {"mcpServers": {}}, lambda message: None)
+    assert "--effort" not in calls[1]
 
 
 def test_audio_evidence_finds_attacks_and_their_pitch(song: Path) -> None:

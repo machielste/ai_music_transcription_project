@@ -472,12 +472,19 @@ placement. A new attack ends notes still sounding through it, as in generated
 scores. Tempo, bar lines and song length never change.
 
 **How a pass works.** `revise` runs headless Claude Code (`claude -p`) with all
-built-in tools disabled and only a read-only MCP tool server
-(`bass_transcriber.review.tools`). The tools can list notes, find repeats of a
-phrase (exact or transposed), measure audio evidence and list the model's raw
-notes (Debug runs only). A `check_edits` dry run lets Claude validate its edits
-before answering. Claude returns structured JSON: a one-line summary, a reply
-per comment and the edits. This project validates the edits and applies them.
+built-in tools disabled. The prompt contains the whole song, one bar per line,
+with positions relative to the bar, so a repeated riff reads as near-identical
+lines. Claude decides itself which passages a comment refers to, including
+inexact repeats such as variations, transpositions and transcription glitches.
+The prompt also contains a detailed note list around each comment. A read-only
+MCP tool server (`bass_transcriber.review.tools`) supplies only what the prompt
+cannot: exact note details for any passage or earlier version, audio evidence,
+the model's raw notes (Debug runs only), and a `check_edits` dry run that
+validates edits before Claude answers. On purpose, no tool makes musical
+decisions such as matching repeats; add one only if passes demonstrably need it.
+Claude returns structured JSON: a one-line summary, a reply per comment and the
+edits. For a change applied in several places, the reply lists the bars it
+changed and any similar passages it left alone, with the reason. This project validates the edits and applies them.
 An invalid edit is reported and skipped without blocking the others. A pass
 that changes nothing writes no version, and its comments stay pending with
 Claude's reply, for example a clarifying question. One pass runs per song at a
@@ -492,9 +499,11 @@ read them as a bassist would and to look at the few seconds before the pause
 point first.
 
 **Requirements and settings.** Claude Code must be installed and signed in
-(`claude` on PATH). A pass uses the account's normal Claude usage. In testing, a
-single-comment pass took about 15–40 seconds. `BASS_REVIEW_MODEL` and
-`BASS_REVIEW_EFFORT` pass `--model` and `--effort` to Claude Code.
+(`claude` on PATH). A pass uses the account's normal Claude usage and runs at
+`high` effort by default. A pass takes from under a minute for a local fix to a
+few minutes for a whole-song request. `BASS_REVIEW_MODEL` sets `--model`.
+`BASS_REVIEW_EFFORT` sets `--effort` (for example `xhigh`), or `default` to use
+Claude Code's own default.
 `BASS_REVIEW_CLAUDE` points to a specific `claude` executable.
 
 **Privacy.** The comment text, the surrounding notes and the numerical evidence

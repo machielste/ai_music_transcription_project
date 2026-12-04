@@ -1,8 +1,11 @@
 """Read-only tools for one AI review pass, served over MCP stdio.
 
-The server is bound to one session and one base version. It can read notes,
-search for repeated phrases, measure audio evidence, list the model's raw
-notes and dry-run edits. It cannot modify the session or reach other files.
+The server is bound to one session and one base version. The tools give the
+model what it cannot read from the prompt or decide for itself: exact note
+details, numerical audio evidence, the model's raw notes and a dry run of its
+edits. Musical judgement, such as which passages repeat a riff, is left to the
+model, which sees the whole song in the prompt. The tools cannot modify the
+session or reach other files.
 """
 
 from __future__ import annotations
@@ -17,6 +20,8 @@ from typing import Any
 
 from bass_transcriber.review.edits import apply_edits, parse_edits
 from bass_transcriber.review.score import (
+    SLOTS_PER_BAR,
+    SLOTS_PER_BEAT,
     ScoreNote,
     SongScore,
     describe_notes,
@@ -69,22 +74,6 @@ TOOLS: list[Document] = [
                             "description": "Defaults to the version being edited"},
             },
             "required": ["start_seconds", "end_seconds"],
-        },
-    },
-    {
-        "name": "find_similar",
-        "description": (
-            "Find every place where the phrase formed by the given note ids recurs with the "
-            "same rhythm: exact repeats and, optionally, transpositions. Use it for requests "
-            "such as 'everywhere this riff comes back'."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "note_ids": {"type": "array", "items": {"type": "string"}, "minItems": 2},
-                "include_transpositions": {"type": "boolean"},
-            },
-            "required": ["note_ids"],
         },
     },
     {
@@ -144,11 +133,6 @@ class ReviewTools:
             "truncated": len(notes) > MAX_NOTES,
         }
 
-    def tool_find_similar(self, arguments: Document) -> Document:
-        ids = [str(item) for item in arguments.get("note_ids", [])]
-        transposed = bool(arguments.get("include_transpositions", False))
-        return {"occurrences": find_similar(self.score, ids, transposed)}
-
     def tool_audio_evidence(self, arguments: Document) -> Document:
         from bass_transcriber.review.evidence import MAX_WINDOW_SECONDS, analyze, load_window
 
@@ -203,39 +187,51 @@ class ReviewTools:
         }
 
 
-def find_similar(score: SongScore, note_ids: list[str], transposed: bool) -> list[Document]:
-    """Contiguous phrases with the same onset rhythm and (relative) pitches."""
-    by_id = {note.id: note for note in score.notes}
-    missing = [note_id for note_id in note_ids if note_id not in by_id]
-    if missing:
-        raise ValueError(f"unknown note ids: {', '.join(missing)}")
-    if len(note_ids) < 2:
-        raise ValueError("give at least two notes")
-    phrase = sorted((by_id[i] for i in note_ids), key=lambda n: (n.start_slot, n.pitch))
-    ordered = sorted(score.notes, key=lambda n: (n.start_slot, n.pitch))
-    shape = [(n.start_slot - phrase[0].start_slot, n.pitch - phrase[0].pitch) for n in phrase]
-    lengths = [n.end_slot - n.start_slot for n in phrase]
-    occurrences = []
-    for first in range(len(ordered) - len(phrase) + 1):
-        window = ordered[first:first + len(phrase)]
-        offsets = [
-            (n.start_slot - window[0].start_slot, n.pitch - window[0].pitch) for n in window
-        ]
-        if offsets != shape:
+def bar_view(score: SongScore) -> str:
+    """The whole song, one bar per line, so repeated passages look alike.
+
+    Each note reads ``beat:pitch@<string><fret>/length``. Beats count from 1 within
+    the bar (1.5 is the "and" of beat 1), length is in 32nd-note slots and ``*``
+    marks a pinned placement. The ids follow in the same order, at the end of the
+    line, so the musical part of two identical bars is identical text. Runs of
+    empty bars share one line.
+    """
+    by_bar: dict[int, list[ScoreNote]] = {}
+    for note in sorted(score.notes, key=lambda n: (n.start_slot, n.pitch)):
+        by_bar.setdefault(note.start_slot // SLOTS_PER_BAR, []).append(note)
+    lines: list[str] = []
+    empty_from: int | None = None
+
+    def flush_empty(until: int) -> None:
+        if empty_from is not None:
+            span = f"{empty_from + 1}" if until == empty_from else f"{empty_from + 1}-{until + 1}"
+            lines.append(f"b{span} {_clock(score.seconds_at(empty_from * SLOTS_PER_BAR))} | -")
+
+    for bar in range(len(score.bar_tempos)):
+        notes = by_bar.get(bar)
+        if not notes:
+            empty_from = bar if empty_from is None else empty_from
             continue
-        transposition = window[0].pitch - phrase[0].pitch
-        if transposition and not transposed:
-            continue
-        occurrences.append({
-            "time": round(score.seconds_at(window[0].start_slot), 3),
-            "position": score.position(window[0].start_slot),
-            "transposition_semitones": transposition,
-            "same_note_lengths": [n.end_slot - n.start_slot for n in window] == lengths,
-            "note_ids": [n.id for n in window],
-            "placements": [f"{score.string_name(n.string)}{n.fret}" for n in window],
-            "is_reference": [n.id for n in window] == [n.id for n in phrase],
-        })
-    return occurrences
+        flush_empty(bar - 1)
+        empty_from = None
+        tokens = []
+        for note in notes:
+            beat = 1 + (note.start_slot - bar * SLOTS_PER_BAR) / SLOTS_PER_BEAT
+            tokens.append(
+                f"{beat:g}:{pitch_name(note.pitch)}@{score.string_name(note.string)}{note.fret}"
+                f"{'*' if note.pinned else ''}/{note.end_slot - note.start_slot}"
+            )
+        lines.append(
+            f"b{bar + 1} {_clock(score.seconds_at(bar * SLOTS_PER_BAR))} | "
+            + " ".join(tokens) + " | " + " ".join(note.id for note in notes)
+        )
+    flush_empty(len(score.bar_tempos) - 1)
+    return "\n".join(lines)
+
+
+def _clock(seconds: float) -> str:
+    minutes, rest = divmod(max(0.0, seconds), 60)
+    return f"{int(minutes)}:{rest:04.1f}"
 
 
 def notes_table(score: SongScore, notes: list[ScoreNote]) -> str:

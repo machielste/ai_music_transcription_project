@@ -20,7 +20,7 @@ from typing import Any
 from bass_transcriber.review.edits import apply_edits, parse_edits
 from bass_transcriber.review.score import SongScore, notes_between
 from bass_transcriber.review.session import ReviewSession, write_json
-from bass_transcriber.review.tools import notes_table
+from bass_transcriber.review.tools import bar_view, notes_table
 
 Document = dict[str, Any]
 Progress = Callable[[str], None]
@@ -28,6 +28,8 @@ Runner = Callable[[Path, str, Document, Progress], Document]
 TIMEOUT_SECONDS = 20 * 60
 CONTEXT_BEFORE = 8.0
 CONTEXT_AFTER = 3.0
+DEFAULT_EFFORT = "high"
+MAX_REPLY_CHARS = 2000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 RESULT_SCHEMA: Document = {
@@ -75,7 +77,6 @@ RESULT_SCHEMA: Document = {
 _TOOL_PROGRESS = {
     "notes_in_range": "Reading the notes",
     "audio_evidence": "Listening to the bass",
-    "find_similar": "Looking for repeats of the phrase",
     "model_notes": "Comparing with the model's raw notes",
     "check_edits": "Checking the edits",
 }
@@ -123,7 +124,7 @@ def revise(
         known = {c["id"] for c in pending}
         replies = [
             {"comment": str(r.get("comment")), "status": str(r.get("status", "done")),
-             "reply": str(r.get("reply", ""))[:1000]}
+             "reply": str(r.get("reply", ""))[:MAX_REPLY_CHARS]}
             for r in answer.get("replies", []) if r.get("comment") in known
         ]
         summary = str(answer.get("summary", ""))[:300]
@@ -204,6 +205,9 @@ def build_prompt(session: ReviewSession, score: SongScore, version: int,
         f"Fingering style: {session.profile or 'lowest fret'}.",
         evidence,
         f"You are editing version {version}.",
+        "## The whole song, one bar per line",
+        _BAR_LEGEND,
+        "```\n" + bar_view(score) + "\n```",
         "## Comments to work on",
     ]
     for comment in comments:
@@ -213,7 +217,7 @@ def build_prompt(session: ReviewSession, score: SongScore, version: int,
             f"### Comment {comment['id']}\n"
             f"Paused at {_clock(comment['time'])} ({comment['position']}) while playing "
             f"version {comment['version']}:\n> {comment['text']}\n\n"
-            f"Notes of version {version} from {_clock(start)} to {_clock(end)}:\n"
+            f"Notes of version {version} from {_clock(start)} to {_clock(end)}, in detail:\n"
             "```\n" + notes_table(score, notes_between(score, start, end)) + "\n```"
         )
     history = _history(session, version)
@@ -251,17 +255,36 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
   still sounding at that moment, except notes that start together (chords).
 
 ## How to work
-- Use notes_in_range, find_similar, audio_evidence and model_notes as needed.
+- The whole song is in this prompt, one bar per line. Find what a comment refers
+  to by reading it yourself and judging it musically. When a comment applies to
+  every occurrence of a riff or pattern, go through the entire song. Repeats are
+  often not exact: a different last note, a fill, a shifted or missing note from
+  the transcription, an octave error, a transposition. Decide case by case
+  whether the player's intent applies.
+- Tools: notes_in_range gives exact times and slots for any passage, also of an
+  earlier version; audio_evidence measures the bass recording, which you cannot
+  hear; model_notes lists the transcription model's raw output; check_edits
+  validates your edits and shows every resulting change.
 - Do what the comments ask and nothing else. Do not "improve" other passages.
 - audio_evidence is heuristic. Use it to find exact attacks and octaves, but
   prefer the player's description when they clearly say what they hear.
 - If a comment is too ambiguous to act on safely, make no edits for it and ask a
   short question in its reply (status "question").
 - Run your final edit list through check_edits and fix any rejected edit.
-- Reply to every comment in one or two plain sentences the player will read in
-  the player's sidebar, e.g. "Removed the three ghost notes in bar 41 and in its
-  repeat in bar 57." Mention bars and times, not note ids.
+- Reply to every comment in plain sentences the player will read in the player's
+  sidebar. Mention bars and times, not note ids. When you applied a change in
+  several places, list the bars, and name any similar passages you deliberately
+  left alone and why, e.g. "Moved the riff up to the 7th fret in bars 12, 20, 28
+  and 44. Left bar 36 as it was: it is played an octave lower there."
 - Return the summary, one reply per comment, and the edits."""
+
+
+_BAR_LEGEND = """\
+Each line is one bar: "b<bar> <time> | notes | note ids". A note reads
+beat:pitch@<string><fret>/length. Beats count from 1 within the bar (1.5 is the
+"and" of beat 1, 1.25 the second sixteenth), length is in 32nd-note slots (8 is a
+quarter note), and * marks a pinned placement. The ids at the end list the same
+notes in the same order. Runs of empty bars share one line ("-")."""
 
 
 def _history(session: ReviewSession, version: int) -> list[str]:
@@ -338,7 +361,8 @@ def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progr
     ]
     if model := os.environ.get("BASS_REVIEW_MODEL"):
         command += ["--model", model]
-    if effort := os.environ.get("BASS_REVIEW_EFFORT"):
+    effort = os.environ.get("BASS_REVIEW_EFFORT", DEFAULT_EFFORT)
+    if effort and effort != "default":
         command += ["--effort", effort]
     transcript = folder / "claude-stream.jsonl"
     stderr = folder / "claude-stderr.txt"
