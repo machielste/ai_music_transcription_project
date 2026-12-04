@@ -52,10 +52,11 @@ _EDIT_SCHEMA = {
         "fret": {"type": ["integer", "null"]},
         "start_slot": {"type": ["integer", "null"]},
         "end_slot": {"type": ["integer", "null"]},
+        "origin": {"type": "string", "enum": ["requested", "own"]},
         "comment": {"type": ["string", "null"]},
         "reason": {"type": ["string", "null"]},
     },
-    "required": ["op"],
+    "required": ["op", "origin"],
 }
 
 TOOLS: list[Document] = [
@@ -179,6 +180,7 @@ class ReviewTools:
             "changes": [
                 {
                     "kind": change.kind,
+                    "origin": change.origin,
                     "before": _rows(self.score, [change.before])[0] if change.before else None,
                     "after": _rows(result.score, [change.after])[0] if change.after else None,
                 }

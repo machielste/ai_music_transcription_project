@@ -445,3 +445,107 @@ def test_sessions_need_a_supported_song(tmp_path: Path) -> None:
         ReviewSession.open(song)
     assert not session_dir_for(song).exists()
 
+
+
+# Requested changes and Claude's own fixes
+
+
+@pytest.fixture(autouse=True)
+def _private_guidance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "settings" / "review-guidance.md"
+    monkeypatch.setenv("BASS_REVIEW_GUIDANCE", str(path))
+    return path
+
+
+def test_own_fixes_are_kept_this_round_but_not_pinned(song: Path) -> None:
+    score = read_song_score(song)
+    result = apply_edits(score, [
+        Edit("change", note="n9", string=3, fret=0, origin="own"),  # Bar 3: open A.
+        Edit("change", note="n5", string=3, fret=0, origin="requested"),  # Bar 2.
+    ], profile="balanced", new_id_prefix="x")
+    own = next(n for n in result.score.notes if n.id == "n9")
+    requested = next(n for n in result.score.notes if n.id == "n5")
+    assert (own.string, own.fret, own.pinned) == (3, 0, False)
+    assert (requested.string, requested.fret, requested.pinned) == (3, 0, True)
+    origins = {(c.after or c.before).id: c.origin for c in result.changes}  # type: ignore
+    assert origins["n9"] == "own" and origins["n5"] == "requested"
+
+
+def test_automatic_consequences_take_the_nearest_edits_origin(song: Path) -> None:
+    score = read_song_score(song)
+    # An own fix in bar 5 re-fingers its neighbours; they count as own changes.
+    result = apply_edits(score, [Edit("change", note="n17", pitch=36, origin="own")],
+                         profile="balanced", new_id_prefix="x")
+    assert result.changes and all(change.origin == "own" for change in result.changes)
+
+
+def test_own_fixes_cannot_change_what_the_player_asked_for(song: Path) -> None:
+    score = read_song_score(song)
+    pinned = apply_edits(score, [Edit("change", note="n5", string=3, fret=0)],
+                         profile="balanced", new_id_prefix="a").score
+    result = apply_edits(pinned, [
+        Edit("change", note="n5", string=4, fret=5, origin="own"),
+        Edit("delete", note="n5", origin="own"),
+    ], profile="balanced", new_id_prefix="b")
+    assert [o.applied for o in result.outcomes] == [False, False]
+    assert "player's request" in result.outcomes[0].message
+    assert parse_edits([{"op": "delete", "note": "n1", "origin": "own"}])[0].origin == "own"
+    with pytest.raises(ValueError, match="origin"):
+        parse_edits([{"op": "delete", "note": "n1", "origin": "maybe"}])
+
+
+def test_revise_records_own_fixes_and_the_guidance_used(
+    song: Path, _private_guidance: Path,
+) -> None:
+    from bass_transcriber.review.guidance import save_guidance
+
+    save_guidance("Prefer positions 5-9.\nLeave the slap section alone.")
+    session = ReviewSession.open(song)
+    comment = session.add_comment(1, 2.9, "drop the first note of bar two")
+    seen: dict[str, str] = {}
+
+    def runner(folder: Path, prompt: str, *_: Any) -> dict[str, Any]:
+        seen["prompt"] = prompt
+        return {
+            "summary": "Removed a note and evened out bar 4",
+            "replies": [{"comment": comment["id"], "status": "done", "reply": "Removed it."}],
+            "edits": [
+                {"op": "delete", "note": "n5", "origin": "requested", "comment": comment["id"],
+                 "reason": "asked"},
+                {"op": "change", "note": "n13", "string": 3, "fret": 0, "origin": "own",
+                 "comment": None, "reason": "same riff, same place"},
+            ],
+            "own_fixes": [{"where": "bar 4 (0:06)", "what": "Open A like bar 3."}],
+        }
+
+    result = agent.revise(session, 1, runner=runner)
+    assert "> Prefer positions 5-9." in seen["prompt"]
+    assert "> Leave the slap section alone." in seen["prompt"]
+    assert result["own_fixes"] == [{"where": "bar 4 (0:06)", "what": "Open A like bar 3."}]
+    assert result["own_changes"] >= 1
+    record = session.version(2)
+    assert record["guidance"].startswith("Prefer positions 5-9.")
+    version = session.status()["versions"][1]
+    assert version["own_fixes"][0]["where"] == "bar 4 (0:06)"
+    kinds = {(c["kind"], c["origin"]) for c in version["changes"]}
+    assert ("removed", "requested") in kinds and ("refingered", "own") in kinds
+    # The next round knows what was fixed without being asked.
+    session.add_comment(2, 4.0, "bar three too")
+    later = agent.build_prompt(session, session.version_score(2), 2,
+                               [c for c in session.comments() if c["status"] == "pending"])
+    assert "Fixed on your own, bar 4 (0:06): Open A like bar 3." in later
+
+
+def test_guidance_defaults_and_can_be_changed_from_the_command_line(
+    capsys: pytest.CaptureFixture[str], _private_guidance: Path,
+) -> None:
+    shown = _cli(capsys, "guidance", "show")
+    assert shown["is_default"] and shown["guidance"] == shown["default"]
+    assert "fix things on your own" in shown["default"]
+    changed = _cli(capsys, "guidance", "set", "--text=Be aggressive about ghost notes.")
+    assert changed["guidance"] == "Be aggressive about ghost notes." and not changed["is_default"]
+    assert _private_guidance.read_text(encoding="utf-8").strip() == changed["guidance"]
+    assert _cli(capsys, "guidance", "reset")["is_default"]
+    assert not _private_guidance.exists()
+    code = review_cli(["guidance", "set", "--text=" + "x" * 5000])
+    assert code == 1 and "under 4000" in capsys.readouterr().out

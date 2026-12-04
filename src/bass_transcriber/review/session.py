@@ -187,6 +187,8 @@ class ReviewSession:
         replies: list[Document],
         summary: str,
         job: str | None,
+        own_fixes: list[Document] | None = None,
+        guidance: str | None = None,
     ) -> Document:
         """Write the next version's project and record. Caller holds the job lock."""
         from bass_transcriber.review.score import write_song_score
@@ -197,7 +199,7 @@ class ReviewSession:
         document = {
             "schema": SCHEMA, "number": number, "parent": parent, "created": now(),
             "song": song_name, "job": job, "comments": comments, "summary": summary,
-            "replies": replies,
+            "replies": replies, "own_fixes": own_fixes or [], "guidance": guidance,
             "edits": [
                 {**edit_as_dict(o.edit), "applied": o.applied, "result": o.message}
                 for o in result.outcomes
@@ -301,6 +303,7 @@ class ReviewSession:
                 "summary": version.get("summary", ""),
                 "comments": version.get("comments", []),
                 "replies": version.get("replies", []),
+                "own_fixes": version.get("own_fixes", []),
                 "changes": version.get("changes", []),
                 "edits_failed": sum(not e.get("applied") for e in version.get("edits", [])),
             })
@@ -385,7 +388,7 @@ def _decode_notes(rows: list[list[Any]], base: SongScore) -> tuple[ScoreNote, ..
 
 def _describe_change(score: SongScore, change: NoteChange) -> Document:
     """A change as the player shows it: song time, lane (0 = lowest string) and fret."""
-    document: Document = {"kind": change.kind}
+    document: Document = {"kind": change.kind, "origin": change.origin}
     for key, note in (("before", change.before), ("after", change.after)):
         if note is None:
             continue

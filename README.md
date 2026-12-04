@@ -471,6 +471,33 @@ fingering draft, debug log or run folder name. Everything farther away keeps its
 placement. A new attack ends notes still sounding through it, as in generated
 scores. Tempo, bar lines and song length never change.
 
+**Requested changes and Claude's own fixes.** One pass does both. Every edit has
+an origin. `requested` means a comment asked for it. `own` means Claude decided
+it, including applying a comment beyond the place it literally named. Own
+fixes are listed in the version's `own_fixes` with where and why. Each change
+in `changes` carries its origin. Automatic consequences, such as re-fingered
+neighbours, take the origin of the nearest edit. Requested placements are pinned
+for later rounds. Own placements are kept in their round but not pinned, so a
+later comment or re-fingering can change them. Own edits can never change a note
+the player pinned.
+
+**Standing instructions.** One global text is sent with every pass, for every
+song. It decides how freely Claude fixes things beyond the comments. The default
+tells Claude to apply requests wherever they clearly fit, to look through the
+whole song for obvious transcription and fingering problems on every pass, and
+to do such fixes rather than offer them. The Tab Player's Review panel edits it,
+as does the command line:
+
+```powershell
+uv run python -m bass_transcriber.review guidance show
+uv run python -m bass_transcriber.review guidance set --text "Prefer positions 5-9."
+uv run python -m bass_transcriber.review guidance reset
+```
+
+It is stored outside the repository, in
+`%APPDATA%\bass-transcriber\review-guidance.md`. `BASS_REVIEW_GUIDANCE` points
+to another file. Each version records the instructions it was made with.
+
 **How a pass works.** `revise` runs headless Claude Code (`claude -p`) with all
 built-in tools disabled. The prompt contains the whole song, one bar per line,
 with positions relative to the bar, so a repeated riff reads as near-identical

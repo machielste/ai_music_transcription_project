@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from bass_transcriber.review.edits import apply_edits, parse_edits
+from bass_transcriber.review.guidance import DEFAULT_GUIDANCE, load_guidance
 from bass_transcriber.review.score import SongScore, notes_between
 from bass_transcriber.review.session import ReviewSession, write_json
 from bass_transcriber.review.tools import bar_view, notes_table
@@ -64,14 +65,31 @@ RESULT_SCHEMA: Document = {
                     "fret": {"type": ["integer", "null"]},
                     "start_slot": {"type": ["integer", "null"]},
                     "end_slot": {"type": ["integer", "null"]},
-                    "comment": {"type": "string"},
+                    "origin": {
+                        "type": "string", "enum": ["requested", "own"],
+                        "description": "requested: a comment asked for it; own: your own fix",
+                    },
+                    "comment": {"type": ["string", "null"],
+                                "description": "The comment a requested edit serves"},
                     "reason": {"type": "string"},
                 },
-                "required": ["op", "comment"],
+                "required": ["op", "origin", "reason"],
+            },
+        },
+        "own_fixes": {
+            "type": "array",
+            "description": "Every change you made on your own initiative, grouped by passage",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "where": {"type": "string", "description": "Bars and times"},
+                    "what": {"type": "string", "description": "What you changed and why"},
+                },
+                "required": ["where", "what"],
             },
         },
     },
-    "required": ["summary", "replies", "edits"],
+    "required": ["summary", "replies", "edits", "own_fixes"],
 }
 
 _TOOL_PROGRESS = {
@@ -99,6 +117,7 @@ def revise(
     if not pending:
         raise ValueError("there are no pending comments to work on")
     score = session.version_score(base_version)
+    guidance, _ = load_guidance()
     job = session.begin_job(base_version, [c["id"] for c in pending])
     folder = session.root / "jobs" / str(job["id"])
     stop = threading.Event()
@@ -114,7 +133,7 @@ def revise(
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
         folder.mkdir(parents=True)
-        prompt = build_prompt(session, score, base_version, pending)
+        prompt = build_prompt(session, score, base_version, pending, guidance)
         (folder / "prompt.md").write_text(prompt, encoding="utf-8")
         report("Asking Claude to revise the transcription")
         answer = (runner or run_claude)(folder, prompt, _tool_config(session, base_version, folder),
@@ -128,6 +147,11 @@ def revise(
             for r in answer.get("replies", []) if r.get("comment") in known
         ]
         summary = str(answer.get("summary", ""))[:300]
+        own_fixes = [
+            {"where": str(f.get("where", ""))[:200],
+             "what": str(f.get("what", ""))[:MAX_REPLY_CHARS]}
+            for f in answer.get("own_fixes", []) if isinstance(f, dict)
+        ]
         report("Applying the edits and re-fingering")
         result = apply_edits(score, edits, profile=session.profile,
                              new_id_prefix=f"v{max(session.version_numbers()) + 1}-")
@@ -136,16 +160,17 @@ def revise(
         ]
         if not result.changes:
             outcome: Document = {"state": "no_changes", "version": None, "summary": summary,
-                       "replies": replies, "failed_edits": failed}
+                                 "replies": replies, "failed_edits": failed}
         else:
             report("Writing the new version")
             version = session.write_version(
                 base_version, result, comments=sorted(known), replies=replies,
-                summary=summary, job=str(job["id"]),
+                summary=summary, job=str(job["id"]), own_fixes=own_fixes, guidance=guidance,
             )
+            own = sum(change.origin == "own" for change in result.changes)
             outcome = {"state": "done", "version": version["number"], "summary": summary,
-                       "replies": replies, "failed_edits": failed,
-                       "changes": len(result.changes)}
+                       "replies": replies, "own_fixes": own_fixes, "failed_edits": failed,
+                       "changes": len(result.changes), "own_changes": own}
         session.update_job(job, state="done", message="Finished", result=outcome)
         return outcome
     except BaseException as error:
@@ -180,7 +205,7 @@ def apply_manual_edits(session: ReviewSession, base_version: int, edits_file: Pa
 
 
 def build_prompt(session: ReviewSession, score: SongScore, version: int,
-                 comments: list[Document]) -> str:
+                 comments: list[Document], guidance: str | None = None) -> str:
     strings = ", ".join(
         f"{number}={score.string_name(number)} (open MIDI {pitch})"
         for number, pitch in score.strings
@@ -197,6 +222,10 @@ def build_prompt(session: ReviewSession, score: SongScore, version: int,
         evidence += " The model's raw notes are available through model_notes."
     sections = [
         _INSTRUCTIONS,
+        "## The player's standing instructions",
+        "These apply to every pass and set how freely you may fix things beyond the "
+        "comments. They take precedence over the defaults above.\n\n"
+        + "\n".join(f"> {line}" for line in (guidance or DEFAULT_GUIDANCE).splitlines()),
         "## Song",
         f"{score.title}. {len(score.strings)}-string bass tuned {score.tuning_name}. "
         f"Guitar Pro string numbers: {strings}. Frets 0-24.",
@@ -249,10 +278,14 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
   string, fret. Giving string and fret sets where the note is played and keeps
   its pitch unless you also change the pitch; a placement that does not sound the
   pitch is rejected.
-- Every edit carries "comment" (the comment id it serves) and a short "reason".
-- Placements you set are pinned and kept in later rounds. Other notes within a
-  bar of your edits may be re-fingered automatically. A new attack ends notes
-  still sounding at that moment, except notes that start together (chords).
+- Every edit carries an "origin" and a short "reason". "requested" means a
+  comment asked for it; give that comment's id in "comment". "own" means you
+  decided it yourself.
+- Requested placements are pinned (* in the bar view) and kept in later rounds.
+  Own placements are kept now but not pinned. Own edits may never change a pinned
+  note: the player chose it. Other notes within a bar of your edits may be
+  re-fingered automatically. A new attack ends notes still sounding at that
+  moment, except notes that start together (chords).
 
 ## How to work
 - The whole song is in this prompt, one bar per line. Find what a comment refers
@@ -265,7 +298,12 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
   earlier version; audio_evidence measures the bass recording, which you cannot
   hear; model_notes lists the transcription model's raw output; check_edits
   validates your edits and shows every resulting change.
-- Do what the comments ask and nothing else. Do not "improve" other passages.
+- Comments come first. Beyond them, the player's standing instructions below
+  decide how freely you may fix other things on your own. Mark every such edit
+  "own" and describe it in own_fixes (where and what, grouped by passage), so the
+  player can review it. Applying a comment beyond the place it literally names
+  is also an own fix. Do not undo or redo what earlier rounds did at the
+  player's request.
 - audio_evidence is heuristic. Use it to find exact attacks and octaves, but
   prefer the player's description when they clearly say what they hear.
 - If a comment is too ambiguous to act on safely, make no edits for it and ask a
@@ -276,7 +314,8 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
   several places, list the bars, and name any similar passages you deliberately
   left alone and why, e.g. "Moved the riff up to the 7th fret in bars 12, 20, 28
   and 44. Left bar 36 as it was: it is played an octave lower there."
-- Return the summary, one reply per comment, and the edits."""
+- Return the summary, one reply per comment, the edits and own_fixes (empty when
+  you fixed nothing on your own)."""
 
 
 _BAR_LEGEND = """\
@@ -307,6 +346,8 @@ def _history(session: ReviewSession, version: int) -> list[str]:
                 f"- At {_clock(comment.get('time', 0.0))}: \"{comment.get('text', '')}\" "
                 f"-> {reply.get('status', '?')}: {reply.get('reply', '')}"
             )
+        for fix in record.get("own_fixes", []):
+            parts.append(f"- Fixed on your own, {fix.get('where', '')}: {fix.get('what', '')}")
         lines.append("\n".join(parts))
     return lines
 

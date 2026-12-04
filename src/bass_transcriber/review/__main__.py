@@ -12,6 +12,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from bass_transcriber.review.guidance import (
+    DEFAULT_GUIDANCE,
+    guidance_path,
+    load_guidance,
+    save_guidance,
+)
 from bass_transcriber.review.session import ReviewSession
 
 
@@ -41,6 +47,12 @@ def build_parser() -> argparse.ArgumentParser:
     revise.add_argument("song", type=Path)
     revise.add_argument("--version", type=int, required=True)
     revise.add_argument("--comments", nargs="*", help="comment ids (default: all pending)")
+    guidance = commands.add_parser("guidance", help="show or change the standing instructions")
+    steps = guidance.add_subparsers(dest="action", required=True)
+    steps.add_parser("show")
+    change = steps.add_parser("set")
+    change.add_argument("--text", required=True)
+    steps.add_parser("reset")
     apply = commands.add_parser("apply", help="apply an edits JSON file without AI")
     apply.add_argument("song", type=Path)
     apply.add_argument("--version", type=int, required=True)
@@ -51,6 +63,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "guidance":
+            if args.action == "set":
+                save_guidance(args.text)
+            elif args.action == "reset":
+                save_guidance("")
+            text, is_default = load_guidance()
+            _emit({"ok": True, "guidance": text, "is_default": is_default,
+                   "default": DEFAULT_GUIDANCE, "path": str(guidance_path())})
+            return 0
         song: Path = args.song
         if not song.is_file():
             raise ValueError(f"song not found: {song}")
