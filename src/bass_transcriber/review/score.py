@@ -38,8 +38,9 @@ class ScoreNote:
     """One attack with its tied continuation merged into a single duration.
 
     ``string`` uses Guitar Pro numbering: 1 is the highest string, so low B
-    is 5 in BEADG. ``pinned`` marks a placement chosen explicitly during
-    review; re-fingering never moves it.
+    is 5 in BEADG. ``pinned`` marks a placement the player asked for; only a
+    comment can change it. ``kept`` marks any placement a review pass chose on
+    purpose: automatic re-fingering never moves it, but a later edit may.
     """
 
     id: str
@@ -49,6 +50,7 @@ class ScoreNote:
     string: int
     fret: int
     pinned: bool = False
+    kept: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +99,12 @@ class SongScore:
 
     def string_name(self, string: int) -> str:
         return NOTE_NAMES[self.open_pitch(string) % 12][0]
+
+    @property
+    def string_numbers(self) -> dict[str, int]:
+        """String letters such as ``"A"`` to Guitar Pro numbers, when the letters are unique."""
+        names = {self.string_name(number): number for number, _ in self.strings}
+        return names if len(names) == len(self.strings) else {}
 
     def lane(self, string: int) -> int:
         """Zero for the lowest sounding string, as the tab player numbers lanes."""
@@ -342,6 +350,7 @@ def describe_notes(score: SongScore, notes: Sequence[ScoreNote]) -> list[dict[st
             "string_name": score.string_name(note.string),
             "fret": note.fret,
             **({"pinned": True} if note.pinned else {}),
+            **({"kept": True} if note.kept and not note.pinned else {}),
         }
         for note in notes
     ]

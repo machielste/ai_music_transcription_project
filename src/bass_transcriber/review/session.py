@@ -372,14 +372,15 @@ def _detect_profile(original: Path) -> tuple[str | None, str]:
 
 def _encode_notes(notes: tuple[ScoreNote, ...]) -> list[list[object]]:
     return [
-        [n.id, n.pitch, n.start_slot, n.end_slot, n.string, n.fret, int(n.pinned)]
+        [n.id, n.pitch, n.start_slot, n.end_slot, n.string, n.fret, int(n.pinned), int(n.kept)]
         for n in notes
     ]
 
 
 def _decode_notes(rows: list[list[Any]], base: SongScore) -> tuple[ScoreNote, ...]:
     notes = tuple(
-        ScoreNote(str(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4]), int(r[5]), bool(r[6]))
+        ScoreNote(str(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4]), int(r[5]), bool(r[6]),
+                  bool(r[7]) if len(r) > 7 else False)  # Versions before "kept" have 7 fields.
         for r in rows
     )
     validate_score(SongScore(base.title, base.strings, base.bar_tempos, notes))
@@ -389,6 +390,8 @@ def _decode_notes(rows: list[list[Any]], base: SongScore) -> tuple[ScoreNote, ..
 def _describe_change(score: SongScore, change: NoteChange) -> Document:
     """A change as the player shows it: song time, lane (0 = lowest string) and fret."""
     document: Document = {"kind": change.kind, "origin": change.origin}
+    if change.automatic:
+        document["automatic"] = True
     for key, note in (("before", change.before), ("after", change.after)):
         if note is None:
             continue

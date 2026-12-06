@@ -212,6 +212,62 @@ def test_edit_parsing_rejects_unknown_fields() -> None:
         parse_edits([{"op": "delete", "note": "n1", "velocity": 3}])
 
 
+def test_edits_name_strings_by_letter(song: Path) -> None:
+    letters = read_song_score(song).string_numbers
+    assert letters == {"G": 1, "D": 2, "A": 3, "E": 4}
+    edits = parse_edits([{"op": "change", "note": "n5", "string": "A", "fret": 0},
+                         {"op": "change", "note": "n6", "string": 2, "fret": 0}], letters)
+    assert [e.string for e in edits] == [3, 2]
+    with pytest.raises(ValueError, match="G, D, A, E"):
+        parse_edits([{"op": "change", "note": "n5", "string": "B", "fret": 0}], letters)
+
+
+def test_own_placements_stay_put_in_later_rounds(song: Path) -> None:
+    score = read_song_score(song)
+    # Bar 4's A1 moves to the open A string on Claude's own initiative.
+    first = apply_edits(score, [Edit("change", note="n13", string=3, fret=0, origin="own")],
+                        profile="balanced", new_id_prefix="a").score
+    moved = next(n for n in first.notes if n.id == "n13")
+    assert (moved.string, moved.fret, moved.pinned, moved.kept) == (3, 0, False, True)
+    # A later edit in bar 5 re-fingers its neighbours but leaves the kept note alone.
+    result = apply_edits(first, [Edit("change", note="n17", pitch=36)],
+                         profile="balanced", new_id_prefix="b")
+    assert next(n for n in result.score.notes if n.id == "n13") == moved
+    # An own edit may still move it explicitly.
+    again = apply_edits(first, [Edit("change", note="n13", string=4, fret=5, origin="own")],
+                        profile="balanced", new_id_prefix="c")
+    assert again.applied_count == 1
+
+
+def test_an_edit_can_keep_a_note_where_it_is(song: Path) -> None:
+    score = read_song_score(song)
+    n10 = next(n for n in score.notes if n.id == "n10")
+    keep = Edit("change", note="n10", string=n10.string, fret=n10.fret, origin="own")
+    result = apply_edits(score, [keep], profile="balanced", new_id_prefix="x")
+    assert result.outcomes[0].applied and result.outcomes[0].message.startswith("kept C#2")
+    assert result.changes == ()  # Keeping a note re-fingers nothing around it.
+    assert next(n for n in result.score.notes if n.id == "n10").kept
+    # A neighbouring edit then leaves it where it is.
+    later = apply_edits(result.score, [Edit("change", note="n9", pitch=35)],
+                        profile="balanced", new_id_prefix="y")
+    assert next(n for n in later.score.notes if n.id == "n10") == replace(n10, kept=True)
+    assert all(c.automatic for c in later.changes if (c.after or c.before).id != "n9")  # type: ignore
+    # A change without a placement that alters nothing is still refused.
+    same = apply_edits(score, [Edit("change", note="n10", pitch=n10.pitch)],
+                       profile="balanced", new_id_prefix="z")
+    assert "leaves the note as it was" in same.outcomes[0].message
+
+
+def test_kept_placements_survive_saving_a_version(song: Path, tmp_path: Path) -> None:
+    session = ReviewSession.open(song)
+    edits = tmp_path / "edits.json"
+    edits.write_text(json.dumps([{"op": "change", "note": "n13", "string": "A", "fret": 0,
+                                  "origin": "own"}]), encoding="utf-8")
+    assert agent.apply_manual_edits(session, 1, edits)["version"] == 2
+    kept = next(n for n in session.version_score(2).notes if n.id == "n13")
+    assert (kept.string, kept.fret, kept.pinned, kept.kept) == (3, 0, False, True)
+
+
 # Tools
 
 
@@ -221,11 +277,11 @@ def test_bar_view_makes_repeated_bars_read_alike(song: Path) -> None:
         replace(n, string=3, fret=0, pinned=True) if n.id == "n13" else n for n in score.notes
     )
     lines = bar_view(replace(score, notes=notes)).splitlines()
-    assert lines[0] == "b1 0:00.0 | 1:A1@A0/8 3:C#2@A4/8 4:E2@D2/8 4:A2@G2/8 | n1 n2 n3 n4"
+    assert lines[0] == "b1 0:00.0 | 1:A1@A:0/8 3:C#2@A:4/8 4:E2@D:2/8 4:A2@G:2/8 | n1 n2 n3 n4"
     music = [line.split(" | ")[1] for line in lines[1:5]]
-    assert music[0] == music[1] == "1:A1@E5/8 2:C#2@A4/8 3:E2@A7/8 4:G2@D5/8"
-    assert music[2].startswith("1:A1@A0*/8")  # Pinned placements are marked.
-    assert music[3].startswith("1:B1@E7/8")  # The transposed repeat reads alike too.
+    assert music[0] == music[1] == "1:A1@E:5/8 2:C#2@A:4/8 3:E2@A:7/8 4:G2@D:5/8"
+    assert music[2].startswith("1:A1@A:0*/8")  # Pinned placements are marked.
+    assert music[3].startswith("1:B1@E:7/8")  # The transposed repeat reads alike too.
     assert lines[1].endswith("| n5 n6 n7 n8")
     assert lines[5] == "b6 0:10.0 | -"
 
@@ -235,8 +291,36 @@ def test_check_edits_is_a_dry_run(song: Path) -> None:
     tools = ReviewTools(session, 1)
     files = sorted(p.name for p in session.root.rglob("*"))
     report = tools.call("check_edits", {"edits": [{"op": "delete", "note": "n1", "pitch": None}]})
-    assert report["edits"][0]["applied"] and report["changes"][0]["kind"] == "removed"
+    assert report["applied"] == 1 and report["edits"][0].startswith("#1 ok: deleted A1")
+    assert report["bars_after"][0].startswith("b1 0:00.0 | 3:C#2@A:4/8 4:E2@")
+    assert report["bars_after"][0].endswith("| n2 n3 n4")
     assert sorted(p.name for p in session.root.rglob("*")) == files
+
+
+def test_check_edits_reports_side_effects_compactly(song: Path) -> None:
+    tools = ReviewTools(ReviewSession.open(song), 1)
+    report = tools.call("check_edits", {"edits": [
+        {"op": "change", "note": "n17", "pitch": 36, "origin": "own"},  # Bar 5: B1 to C2.
+        {"op": "add", "pitch": 40, "start_slot": 20, "end_slot": 24, "origin": "own"},
+        {"op": "change", "note": "n17", "string": 4, "fret": 9, "origin": "own"},
+    ]})
+    assert report["applied"] == 2 and report["rejected"] == 1
+    assert report["edits"][2].startswith("#3 REJECTED: string 4 fret 9 sounds C#2")
+    effects = report["side_effects"]
+    assert "n2 C#2 bar 1 beat 3: length 8 -> 4 slots (a new attack ends it)" in effects
+    assert any("re-fingered" in line for line in effects)
+    assert not any(line.startswith("n17 ") for line in effects)  # Named by an edit.
+    assert [line.split()[0] for line in report["bars_after"]][0] == "b1"
+    assert all("@" in line for line in report["bars_after"])
+
+
+def test_tools_accept_seconds_and_clock_times(song: Path) -> None:
+    tools = ReviewTools(ReviewSession.open(song), 1)
+    by_seconds = tools.call("notes_in_range", {"start_seconds": 2, "end_seconds": 3.5})
+    by_clock = tools.call("notes_in_range", {"start_seconds": "0:02", "end_seconds": "0:03.5"})
+    assert by_clock == by_seconds and by_seconds["notes"]
+    with pytest.raises(ValueError, match="m:ss"):
+        tools.call("notes_in_range", {"start_seconds": "two", "end_seconds": 3})
 
 
 def test_tool_server_speaks_mcp_over_stdio(song: Path) -> None:
@@ -326,7 +410,7 @@ def test_revise_writes_a_version_with_replies(song: Path) -> None:
     assert result["failed_edits"][0]["edit"] == 2
     assert "the riff in bar two" in seen["prompt"] and "n5" in seen["prompt"]
     # The whole song is in the prompt, through the last bar with notes.
-    assert "b5 0:08.0 | 1:B1@E7/8" in seen["prompt"]
+    assert "b5 0:08.0 | 1:B1@E:7/8" in seen["prompt"]
     assert seen["tools"]["mcpServers"]["review"]["args"][-4:-2] == ["--version", "1"]
     assert "Listening to the bass 0:01.0-0:03.0" in messages
     status = session.status()

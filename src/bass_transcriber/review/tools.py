@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from bass_transcriber.review.edits import apply_edits, parse_edits
+from bass_transcriber.review.edits import NoteChange, apply_edits, parse_edits
 from bass_transcriber.review.score import (
     SLOTS_PER_BAR,
     SLOTS_PER_BEAT,
@@ -34,12 +34,16 @@ Document = dict[str, Any]
 MAX_NOTES = 300
 MAX_RANGE_SECONDS = 120.0
 
+_TIME_HELP = 'seconds (162.5) or a quoted clock time ("2:42.5")'
+_RANGE_PROPERTIES: Document = {
+    "start_seconds": {"type": ["number", "string"],
+                      "description": f"Song time where the range begins, in {_TIME_HELP}"},
+    "end_seconds": {"type": ["number", "string"],
+                    "description": f"Song time where the range ends, in {_TIME_HELP}"},
+}
 _RANGE = {
     "type": "object",
-    "properties": {
-        "start_seconds": {"type": "number", "description": "Song time where the range begins"},
-        "end_seconds": {"type": "number", "description": "Song time where the range ends"},
-    },
+    "properties": _RANGE_PROPERTIES,
     "required": ["start_seconds", "end_seconds"],
 }
 _EDIT_SCHEMA = {
@@ -48,7 +52,8 @@ _EDIT_SCHEMA = {
         "op": {"type": "string", "enum": ["add", "delete", "change"]},
         "note": {"type": ["string", "null"]},
         "pitch": {"type": ["integer", "null"]},
-        "string": {"type": ["integer", "null"]},
+        "string": {"type": ["string", "integer", "null"],
+                   "description": 'String letter such as "A", or its Guitar Pro number'},
         "fret": {"type": ["integer", "null"]},
         "start_slot": {"type": ["integer", "null"]},
         "end_slot": {"type": ["integer", "null"]},
@@ -69,8 +74,7 @@ TOOLS: list[Document] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "start_seconds": {"type": "number"},
-                "end_seconds": {"type": "number"},
+                **_RANGE_PROPERTIES,
                 "version": {"type": "integer",
                             "description": "Defaults to the version being edited"},
             },
@@ -99,8 +103,10 @@ TOOLS: list[Document] = [
         "name": "check_edits",
         "description": (
             "Dry-run edits against the version being edited without saving anything. Returns "
-            "which edits would apply, error messages for the others, and every resulting note "
-            "change including automatic re-fingering. Run your final edit list through it."
+            "one line per edit (what it did, or why it was rejected), every automatic side "
+            "effect on notes no edit named (re-fingered neighbours, shortened sustains), and "
+            "each changed bar as it would read afterwards, in the bar-view notation. Run your "
+            "whole final edit list through it in one call."
         ),
         "inputSchema": {
             "type": "object",
@@ -169,38 +175,40 @@ class ReviewTools:
                 "truncated": len(notes) > MAX_NOTES}
 
     def tool_check_edits(self, arguments: Document) -> Document:
-        edits = parse_edits(_without_nulls(arguments.get("edits", [])))
+        """A compact dry run: large edit lists must fit in one tool result."""
+        edits = parse_edits(_without_nulls(arguments.get("edits", [])),
+                            self.score.string_numbers)
         result = apply_edits(self.score, edits, profile=self.session.profile,
                              new_id_prefix="new")
+        bars = sorted({
+            note.start_slot // SLOTS_PER_BAR
+            for change in result.changes for note in (change.before, change.after) if note
+        })
         return {
+            "applied": result.applied_count,
+            "rejected": len(result.outcomes) - result.applied_count,
             "edits": [
-                {"index": o.index, "applied": o.applied, "result": o.message}
+                f"#{o.index} {'ok' if o.applied else 'REJECTED'}: {o.message}"
                 for o in result.outcomes
             ],
-            "changes": [
-                {
-                    "kind": change.kind,
-                    "origin": change.origin,
-                    "before": _rows(self.score, [change.before])[0] if change.before else None,
-                    "after": _rows(result.score, [change.after])[0] if change.after else None,
-                }
-                for change in result.changes
+            "side_effects": [
+                _side_effect(self.score, change) for change in result.changes if change.automatic
             ],
+            "bars_after": [bar_line(result.score, bar) for bar in bars],
         }
 
 
 def bar_view(score: SongScore) -> str:
     """The whole song, one bar per line, so repeated passages look alike.
 
-    Each note reads ``beat:pitch@<string><fret>/length``. Beats count from 1 within
+    Each note reads ``beat:pitch@<string>:<fret>/length``, for example
+    ``2.25:B1@A:2/15`` is B1 on the A string at fret 2. Beats count from 1 within
     the bar (1.5 is the "and" of beat 1), length is in 32nd-note slots and ``*``
     marks a pinned placement. The ids follow in the same order, at the end of the
     line, so the musical part of two identical bars is identical text. Runs of
     empty bars share one line.
     """
-    by_bar: dict[int, list[ScoreNote]] = {}
-    for note in sorted(score.notes, key=lambda n: (n.start_slot, n.pitch)):
-        by_bar.setdefault(note.start_slot // SLOTS_PER_BAR, []).append(note)
+    by_bar = _notes_by_bar(score)
     lines: list[str] = []
     empty_from: int | None = None
 
@@ -216,19 +224,55 @@ def bar_view(score: SongScore) -> str:
             continue
         flush_empty(bar - 1)
         empty_from = None
-        tokens = []
-        for note in notes:
-            beat = 1 + (note.start_slot - bar * SLOTS_PER_BAR) / SLOTS_PER_BEAT
-            tokens.append(
-                f"{beat:g}:{pitch_name(note.pitch)}@{score.string_name(note.string)}{note.fret}"
-                f"{'*' if note.pinned else ''}/{note.end_slot - note.start_slot}"
-            )
-        lines.append(
-            f"b{bar + 1} {_clock(score.seconds_at(bar * SLOTS_PER_BAR))} | "
-            + " ".join(tokens) + " | " + " ".join(note.id for note in notes)
-        )
+        lines.append(_bar_line(score, bar, notes))
     flush_empty(len(score.bar_tempos) - 1)
     return "\n".join(lines)
+
+
+def bar_line(score: SongScore, bar: int) -> str:
+    """One bar (counted from 0) in the bar-view notation."""
+    return _bar_line(score, bar, _notes_by_bar(score).get(bar, []))
+
+
+def _notes_by_bar(score: SongScore) -> dict[int, list[ScoreNote]]:
+    by_bar: dict[int, list[ScoreNote]] = {}
+    for note in sorted(score.notes, key=lambda n: (n.start_slot, n.pitch)):
+        by_bar.setdefault(note.start_slot // SLOTS_PER_BAR, []).append(note)
+    return by_bar
+
+
+def _bar_line(score: SongScore, bar: int, notes: list[ScoreNote]) -> str:
+    start = f"b{bar + 1} {_clock(score.seconds_at(bar * SLOTS_PER_BAR))} | "
+    if not notes:
+        return start + "-"
+    tokens = []
+    for note in notes:
+        beat = 1 + (note.start_slot - bar * SLOTS_PER_BAR) / SLOTS_PER_BEAT
+        tokens.append(
+            f"{beat:g}:{pitch_name(note.pitch)}@{_place(score, note)}"
+            f"{'*' if note.pinned else ''}/{note.end_slot - note.start_slot}"
+        )
+    return start + " ".join(tokens) + " | " + " ".join(note.id for note in notes)
+
+
+def _place(score: SongScore, note: ScoreNote) -> str:
+    return f"{score.string_name(note.string)}:{note.fret}"
+
+
+def _side_effect(score: SongScore, change: NoteChange) -> str:
+    note = change.after or change.before
+    assert note is not None
+    where = f"{note.id} {pitch_name(note.pitch)} {score.position(note.start_slot)}"
+    before, after = change.before, change.after
+    if before is None or after is None:
+        return f"{where}: {change.kind}"
+    parts = []
+    if (before.string, before.fret) != (after.string, after.fret):
+        parts.append(f"re-fingered {_place(score, before)} -> {_place(score, after)}")
+    if (before.start_slot, before.end_slot) != (after.start_slot, after.end_slot):
+        parts.append(f"length {before.end_slot - before.start_slot} -> "
+                     f"{after.end_slot - after.start_slot} slots (a new attack ends it)")
+    return f"{where}: {', '.join(parts) or change.kind}"
 
 
 def _clock(seconds: float) -> str:
@@ -256,9 +300,29 @@ def _rows(score: SongScore, notes: list[ScoreNote]) -> list[Document]:
     return describe_notes(score, notes)
 
 
+def seconds_value(value: object) -> float:
+    """Song seconds from a number, a numeric string or a clock time such as ``"2:42.5"``."""
+    if isinstance(value, bool):
+        raise ValueError(f"not a time: {value!r}")
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            if ":" not in text:
+                return float(text)
+            minutes, seconds = text.split(":")
+            if not minutes.strip().isdigit():
+                raise ValueError
+            return int(minutes) * 60 + float(seconds)
+        except ValueError:
+            pass
+    raise ValueError(f"not a time: {value!r}; use seconds (162.5) or \"m:ss\" (\"2:42.5\")")
+
+
 def _range(arguments: Document) -> tuple[float, float]:
-    start = float(arguments["start_seconds"])
-    end = float(arguments["end_seconds"])
+    start = seconds_value(arguments["start_seconds"])
+    end = seconds_value(arguments["end_seconds"])
     if not 0 <= start < end:
         raise ValueError("start_seconds must be at least 0 and before end_seconds")
     return start, min(end, start + MAX_RANGE_SECONDS)

@@ -23,6 +23,28 @@ Still open:
 - **Watch quality.** If requested changes get sloppier because a pass also
   cleans up the whole song, split it into "requests first, then cleanup" passes.
 
+### Tool friction found in the first real passes
+
+Five passes on three songs (December 2026) showed these problems in their
+transcripts; all are fixed:
+
+- Times given as `2:42`, which is not valid JSON, failed. Tools now accept
+  quoted clock times as well as seconds.
+- `check_edits` returned up to 100k characters for large edit lists, more than
+  one tool result holds. Claude then rechecked in batches or not at all. The
+  output is now compact.
+- Re-fingering around a new edit moved placements an earlier pass had chosen,
+  and an edit could not keep a note in place, so Claude deleted and re-added
+  notes. Explicit placements are now kept, and an edit with the current string
+  and fret keeps a note.
+- The bar view wrote `B1@A2` (pitch, then string and fret), and edits needed
+  string numbers. One edit used the wrong string number. The view now writes
+  `B1@A:2` and edits accept the string letter.
+
+Still open: a deletion re-fingers its neighbours too, although removing a stray
+note seldom calls for new fingering. A replay of past jobs with a debrief
+question at the end would show what friction remains.
+
 ### Spectrogram images as a tool
 
 Claude accepts images as input, so it could look at the audio rather than only

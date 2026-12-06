@@ -21,7 +21,7 @@ from bass_transcriber.review.edits import apply_edits, parse_edits
 from bass_transcriber.review.guidance import DEFAULT_GUIDANCE, load_guidance
 from bass_transcriber.review.score import SongScore, notes_between
 from bass_transcriber.review.session import ReviewSession, write_json
-from bass_transcriber.review.tools import bar_view, notes_table
+from bass_transcriber.review.tools import bar_view, notes_table, seconds_value
 
 Document = dict[str, Any]
 Progress = Callable[[str], None]
@@ -61,7 +61,8 @@ RESULT_SCHEMA: Document = {
                     "op": {"type": "string", "enum": ["add", "delete", "change"]},
                     "note": {"type": ["string", "null"]},
                     "pitch": {"type": ["integer", "null"]},
-                    "string": {"type": ["integer", "null"]},
+                    "string": {"type": ["string", "integer", "null"],
+                               "description": 'String letter such as "A", or its number'},
                     "fret": {"type": ["integer", "null"]},
                     "start_slot": {"type": ["integer", "null"]},
                     "end_slot": {"type": ["integer", "null"]},
@@ -139,7 +140,7 @@ def revise(
         answer = (runner or run_claude)(folder, prompt, _tool_config(session, base_version, folder),
                                         report)
         write_json(folder / "answer.json", answer)
-        edits = parse_edits(_strip_nulls(answer.get("edits", [])))
+        edits = parse_edits(_strip_nulls(answer.get("edits", [])), score.string_numbers)
         known = {c["id"] for c in pending}
         replies = [
             {"comment": str(r.get("comment")), "status": str(r.get("status", "done")),
@@ -183,8 +184,9 @@ def revise(
 def apply_manual_edits(session: ReviewSession, base_version: int, edits_file: Path) -> Document:
     """Apply an edits JSON file (a list, or ``{"edits": [...]}``) as a new version."""
     payload = json.loads(edits_file.read_text(encoding="utf-8"))
-    edits = parse_edits(payload.get("edits") if isinstance(payload, dict) else payload)
     score = session.version_score(base_version)
+    edits = parse_edits(payload.get("edits") if isinstance(payload, dict) else payload,
+                        score.string_numbers)
     job = session.begin_job(base_version, [])
     try:
         result = apply_edits(score, edits, profile=session.profile,
@@ -207,7 +209,7 @@ def apply_manual_edits(session: ReviewSession, base_version: int, edits_file: Pa
 def build_prompt(session: ReviewSession, score: SongScore, version: int,
                  comments: list[Document], guidance: str | None = None) -> str:
     strings = ", ".join(
-        f"{number}={score.string_name(number)} (open MIDI {pitch})"
+        f"{score.string_name(number)} (number {number}, open MIDI {pitch})"
         for number, pitch in score.strings
     )
     tempos = sorted(score.bar_tempos)
@@ -228,7 +230,8 @@ def build_prompt(session: ReviewSession, score: SongScore, version: int,
         + "\n".join(f"> {line}" for line in (guidance or DEFAULT_GUIDANCE).splitlines()),
         "## Song",
         f"{score.title}. {len(score.strings)}-string bass tuned {score.tuning_name}. "
-        f"Guitar Pro string numbers: {strings}. Frets 0-24.",
+        f"Strings, highest first: {strings}. Frets 0-24. In edits, name a string by its "
+        'letter ("A"), as the bar view does.',
         f"4/4 at about {tempo:g} BPM, {len(score.bar_tempos)} bars, "
         f"{int(minutes)}:{seconds:04.1f} long. Bar N starts at slot 32*(N-1). "
         f"Fingering style: {session.profile or 'lowest fret'}.",
@@ -272,20 +275,24 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
 ## Edits: the only way to change the song
 - {"op":"delete","note":"n123"}
 - {"op":"add","pitch":40,"start_slot":1290,"end_slot":1294} adds a note whose
-  fingering is chosen automatically. Also give "string" and "fret" only when the
-  player asked for a particular placement.
+  fingering is chosen automatically. Give "string" and "fret" as well when you
+  want it in a particular place.
 - {"op":"change","note":"n123", ...} with any of pitch, start_slot, end_slot,
-  string, fret. Giving string and fret sets where the note is played and keeps
-  its pitch unless you also change the pitch; a placement that does not sound the
-  pitch is rejected.
+  string, fret. "string" is the string's letter, e.g. {"string":"A","fret":2}.
+  Giving string and fret sets where the note is played and keeps its pitch
+  unless you also change the pitch; a placement that does not sound the pitch is
+  rejected. Giving a note's current string and fret keeps it where it is.
 - Every edit carries an "origin" and a short "reason". "requested" means a
   comment asked for it; give that comment's id in "comment". "own" means you
   decided it yourself.
-- Requested placements are pinned (* in the bar view) and kept in later rounds.
-  Own placements are kept now but not pinned. Own edits may never change a pinned
-  note: the player chose it. Other notes within a bar of your edits may be
-  re-fingered automatically. A new attack ends notes still sounding at that
-  moment, except notes that start together (chords).
+- Requested placements are pinned (* in the bar view): only a comment can change
+  them, and own edits may never touch a pinned note. Every placement you set,
+  requested or own, also stays put when later edits re-finger around it.
+- Other notes within a bar of an edit may be re-fingered automatically with the
+  run's fingering style. check_edits lists every such side effect. If one moves
+  a note you want to stay, add an edit with that note's current string and fret.
+  A new attack ends notes still sounding at that moment, except notes that start
+  together (chords).
 
 ## How to work
 - The whole song is in this prompt, one bar per line. Find what a comment refers
@@ -297,7 +304,8 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
 - Tools: notes_in_range gives exact times and slots for any passage, also of an
   earlier version; audio_evidence measures the bass recording, which you cannot
   hear; model_notes lists the transcription model's raw output; check_edits
-  validates your edits and shows every resulting change.
+  validates your edits, lists the side effects and shows each changed bar as it
+  would read. Tool times are seconds (162.5) or a quoted clock time ("2:42.5").
 - Comments come first. Beyond them, the player's standing instructions below
   decide how freely you may fix other things on your own. Mark every such edit
   "own" and describe it in own_fixes (where and what, grouped by passage), so the
@@ -308,7 +316,8 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
   prefer the player's description when they clearly say what they hear.
 - If a comment is too ambiguous to act on safely, make no edits for it and ask a
   short question in its reply (status "question").
-- Run your final edit list through check_edits and fix any rejected edit.
+- Run your whole final edit list through check_edits in one call, fix any
+  rejected edit and any unwanted side effect, and return that same list.
 - Reply to every comment in plain sentences the player will read in the player's
   sidebar. Mention bars and times, not note ids. When you applied a change in
   several places, list the bars, and name any similar passages you deliberately
@@ -320,9 +329,10 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
 
 _BAR_LEGEND = """\
 Each line is one bar: "b<bar> <time> | notes | note ids". A note reads
-beat:pitch@<string><fret>/length. Beats count from 1 within the bar (1.5 is the
-"and" of beat 1, 1.25 the second sixteenth), length is in 32nd-note slots (8 is a
-quarter note), and * marks a pinned placement. The ids at the end list the same
+beat:pitch@string:fret/length, so 2.25:B1@A:2/15 is the pitch B1 played on the A
+string at fret 2. Beats count from 1 within the bar (1.5 is the "and" of beat 1,
+1.25 the second sixteenth), length is in 32nd-note slots (8 is a quarter note),
+and * marks a pinned placement. The ids at the end list the same
 notes in the same order. Runs of empty bars share one line ("-")."""
 
 
@@ -456,9 +466,9 @@ def _describe_tool(block: Document) -> str | None:
     arguments = block.get("input") or {}
     if "start_seconds" in arguments and "end_seconds" in arguments:
         try:
-            text += f" {_clock(float(arguments['start_seconds']))}–"
-            text += _clock(float(arguments["end_seconds"]))
-        except (TypeError, ValueError):
+            text += f" {_clock(seconds_value(arguments['start_seconds']))}–"
+            text += _clock(seconds_value(arguments["end_seconds"]))
+        except ValueError:
             pass
     if name == "check_edits":
         text += f" ({len(arguments.get('edits', []))})"

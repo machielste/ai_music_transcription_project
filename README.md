@@ -464,11 +464,14 @@ sometimes wrote fret 0 there; both forms mean the same tie.
 
 **What the AI can change.** Edits are general: add, delete or change a note's
 pitch, timing (in 32nd-note slots) or string and fret. There is no catalogue of
-error types. A placement the AI sets on purpose, for example "play this on the
-A string", is pinned and kept in later revisions. Other notes within one bar of
-an edit are re-fingered with the run's fingering style, detected from the
-fingering draft, debug log or run folder name. Everything farther away keeps its
-placement. A new attack ends notes still sounding through it, as in generated
+error types. Edits name strings by letter (`"A"`) or Guitar Pro number. A
+placement the AI sets on purpose, for example "play this on the A string", is
+kept: automatic re-fingering never moves it, in this or a later revision. An
+edit giving a note's current string and fret keeps that note where it is. Other
+notes within one bar of an edit are re-fingered with the run's fingering style,
+detected from the fingering draft, debug log or run folder name. Everything
+farther away keeps its placement. Versions written before kept placements
+existed record only pinned ones. A new attack ends notes still sounding through it, as in generated
 scores. Tempo, bar lines and song length never change.
 
 **Requested changes and Claude's own fixes.** One pass does both. Every edit has
@@ -476,10 +479,10 @@ an origin. `requested` means a comment asked for it. `own` means Claude decided
 it, including applying a comment beyond the place it literally named. Own
 fixes are listed in the version's `own_fixes` with where and why. Each change
 in `changes` carries its origin. Automatic consequences, such as re-fingered
-neighbours, take the origin of the nearest edit. Requested placements are pinned
-for later rounds. Own placements are kept in their round but not pinned, so a
-later comment or re-fingering can change them. Own edits can never change a note
-the player pinned.
+neighbours, take the origin of the nearest edit and are marked `automatic`.
+Requested placements are pinned: only a later comment can change them, and own
+edits can never change a note the player pinned. Own placements are kept but not
+pinned, so a later edit may move them on purpose.
 
 **Standing instructions.** One global text is sent with every pass, for every
 song. It decides how freely Claude fixes things beyond the comments. The default
@@ -507,7 +510,10 @@ The prompt also contains a detailed note list around each comment. A read-only
 MCP tool server (`bass_transcriber.review.tools`) supplies only what the prompt
 cannot: exact note details for any passage or earlier version, audio evidence,
 the model's raw notes (Debug runs only), and a `check_edits` dry run that
-validates edits before Claude answers. On purpose, no tool makes musical
+validates edits before Claude answers. Tool times are seconds or clock times
+such as `"2:42.5"`. `check_edits` stays compact so that a whole edit list fits in
+one result: one line per edit, one line per automatic side effect on a note no
+edit named, and each changed bar as it would read afterwards. On purpose, no tool makes musical
 decisions such as matching repeats; add one only if passes demonstrably need it.
 Claude returns structured JSON: a one-line summary, a reply per comment and the
 edits. For a change applied in several places, the reply lists the bars it
