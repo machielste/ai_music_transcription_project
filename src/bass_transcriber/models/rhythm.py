@@ -15,6 +15,9 @@ class RhythmGrid:
     first_downbeat_seconds: float | None
     beat_times_seconds: tuple[float, ...]
     onset_delay_seconds: float
+    # Every detected bar line, when the detector finds downbeats. With 4/4
+    # downbeats the tablature grid follows the recording's bars and beats.
+    downbeat_times_seconds: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         if self.bpm <= 0:
@@ -23,3 +26,6 @@ class RhythmGrid:
             raise ValueError("beats_per_bar must be positive when present")
         if len(self.beat_times_seconds) < 2:
             raise ValueError("a rhythm grid requires at least two beats")
+        if any(b <= a for a, b in zip(self.downbeat_times_seconds,
+                                      self.downbeat_times_seconds[1:], strict=False)):
+            raise ValueError("downbeat times must increase")

@@ -215,6 +215,9 @@ def _read_rhythm(payload: dict[str, object]) -> RhythmGrid:
     if not isinstance(raw_beats, list) or not all(_is_number(value) for value in raw_beats):
         raise ValueError("fingering JSON rhythm.beat_times_seconds must be a number array")
     onset_delay = _required_number(payload, "onset_delay_seconds", "fingering JSON rhythm")
+    raw_downbeats = payload.get("downbeat_times_seconds", [])
+    if not isinstance(raw_downbeats, list) or not all(_is_number(v) for v in raw_downbeats):
+        raise ValueError("fingering JSON rhythm.downbeat_times_seconds must be a number array")
     return RhythmGrid(
         detector=detector,
         bpm=bpm,
@@ -224,6 +227,7 @@ def _read_rhythm(payload: dict[str, object]) -> RhythmGrid:
         ),
         beat_times_seconds=tuple(float(value) for value in raw_beats),
         onset_delay_seconds=onset_delay,
+        downbeat_times_seconds=tuple(float(value) for value in raw_downbeats),
     )
 
 

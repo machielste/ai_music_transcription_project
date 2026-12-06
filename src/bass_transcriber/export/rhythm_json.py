@@ -47,4 +47,8 @@ def read_rhythm_json(input_path: Path) -> RhythmGrid:
         ),
         beat_times_seconds=tuple(float(cast(float, beat)) for beat in beats),
         onset_delay_seconds=float(cast(float, raw_grid["onset_delay_seconds"])),
+        downbeat_times_seconds=tuple(
+            float(cast(float, value)) for value in
+            cast(list[object], raw_grid.get("downbeat_times_seconds") or [])
+        ),
     )

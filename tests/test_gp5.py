@@ -2,8 +2,9 @@ from pathlib import Path
 
 import guitarpro
 
-from bass_transcriber.export.gp5 import _tempo_schedule, write_gp5
+from bass_transcriber.export.gp5 import write_gp5
 from bass_transcriber.models import BassNote, RhythmGrid
+from bass_transcriber.tab.clock import constant_tempo_schedule
 
 
 def test_gp5_round_trips_five_string_tuning_and_notes(tmp_path: Path) -> None:
@@ -82,7 +83,7 @@ def test_gp5_replaces_metadata_characters_not_supported_by_legacy_encoding(
 
 def test_fractional_tempo_schedule_has_bounded_cumulative_error() -> None:
     target_bpm = 117.454
-    schedule = _tempo_schedule(target_bpm, 132)
+    schedule = constant_tempo_schedule(target_bpm, 132)
 
     assert set(schedule) == {117, 118}
     target_bar_seconds = 240.0 / target_bpm

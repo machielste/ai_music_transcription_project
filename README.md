@@ -88,12 +88,22 @@ uv run bass-transcriber export gp5 outputs\song.large.auto.notes.json `
   --rhythm outputs\song.large.auto.rhythm.json
 ```
 
-Until a downbeat detector is available, GP5 export assumes 4/4 and treats the
-detected beat phase as an arbitrary bar phase. Note timing and pitch remain usable;
-barlines can be shifted later.
+With Beat This, the score follows the recording's own bars. Bar lines sit on the
+detected downbeats, and notes are placed by their position between the detected
+beats, so a band that speeds up or slows down stays on the grid. The time before
+the first downbeat becomes a lead-in bar (or several), usually at an unusual tempo.
+A missed downbeat is restored and a spurious one dropped against the typical bar
+length. Everything is still written in 4/4. The rhythm JSON keeps every downbeat
+in `downbeat_times_seconds`.
 
-GP5 stores integer tempo values. Fractional detected tempos are approximated with
-hidden, error-diffused tempo changes at measure boundaries—for example, alternating
+GP5 and ToneLib store one integer tempo per bar. The exporter picks each bar's
+tempo by error diffusion so that playback reaches every detected bar line within
+a few milliseconds, and synchronized playback uses those same tempos.
+
+Without downbeats (the librosa fallback, an unknown meter, or older rhythm and
+fingering files) the original grid applies: one average tempo, bar 1 at 0:00 and
+the detected beat phase as an arbitrary bar phase. Fractional tempos are then
+approximated with hidden, error-diffused tempo changes—for example, alternating
 117 and 118 BPM to track a detected 117.454 BPM without accumulating drift.
 
 ## CLI

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from itertools import groupby, product
 
 from bass_transcriber.models import BassNote, RhythmGrid
+from bass_transcriber.tab.clock import slot_clock
 from bass_transcriber.tab.fingering import (
     BEADG_STRINGS,
     FINGERING_PROFILES,
@@ -67,9 +68,7 @@ def build_fingering_timeline(
     collisions are repaired after phrase optimization so consumers see the
     same final placements that are written to Guitar Pro.
     """
-    period_seconds = 60.0 / grid.bpm
-    first_beat = grid.beat_times_seconds[0]
-    offset_slots = round(first_beat / period_seconds * SUBDIVISIONS_PER_BEAT)
+    clock = slot_clock(grid)
     events: list[FingeringEvent] = []
     dropped_pitches: list[int] = []
 
@@ -79,16 +78,8 @@ def build_fingering_timeline(
             continue
         corrected_start = raw_note.start_seconds - grid.onset_delay_seconds
         corrected_end = raw_note.end_seconds - grid.onset_delay_seconds
-        start_slot = max(
-            0,
-            round((corrected_start - first_beat) / period_seconds * SUBDIVISIONS_PER_BEAT)
-            + offset_slots,
-        )
-        end_slot = max(
-            start_slot + 1,
-            round((corrected_end - first_beat) / period_seconds * SUBDIVISIONS_PER_BEAT)
-            + offset_slots,
-        )
+        start_slot = max(0, clock.slot_at(corrected_start))
+        end_slot = max(start_slot + 1, clock.slot_at(corrected_end))
         events.append(FingeringEvent(raw_note.pitch, start_slot, end_slot))
 
     events, pruned_chords = _prune_impossible_chords(events, strings)
@@ -112,7 +103,7 @@ def build_fingering_timeline(
             backbone_events,
             profile_name,
             strings=strings,
-            seconds_per_slot=period_seconds / SUBDIVISIONS_PER_BEAT,
+            seconds_per_slot=clock.seconds_per_slot,
         )
         optimized_by_index = dict(zip(backbone_indices, optimized, strict=True))
         fingerings = [
@@ -171,13 +162,13 @@ def build_fingering_timeline(
 
 
 def slot_duration_seconds(grid: RhythmGrid) -> float:
-    """Return the duration of one tablature slot for a rhythm grid."""
-    return 60.0 / grid.bpm / SUBDIVISIONS_PER_BEAT
+    """Return the (mean) duration of one tablature slot for a rhythm grid."""
+    return slot_clock(grid).seconds_per_slot
 
 
 def source_aligned_seconds(slot: int, grid: RhythmGrid) -> float:
     """Map an onset-corrected score slot back onto the source-audio clock."""
-    return max(0.0, slot * slot_duration_seconds(grid) + grid.onset_delay_seconds)
+    return max(0.0, slot_clock(grid).seconds_at(slot) + grid.onset_delay_seconds)
 
 
 def _prune_impossible_chords(

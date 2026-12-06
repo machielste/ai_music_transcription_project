@@ -33,6 +33,7 @@ from bass_transcriber.tab import (
     ResolvedTabNote,
     build_fingering_timeline,
 )
+from bass_transcriber.tab.clock import slot_clock
 
 SUBDIVISIONS_PER_BEAT = 8
 SLOTS_PER_BAR = 4 * SUBDIVISIONS_PER_BEAT
@@ -132,7 +133,7 @@ def write_resolved_gp5(
     resolved_strings = tuple(strings)
 
     measure_count = math.ceil(max(note.end_slot for note in tab_notes) / SLOTS_PER_BAR)
-    tempo_schedule = _tempo_schedule(grid.bpm, measure_count)
+    tempo_schedule = slot_clock(grid).tempo_schedule(measure_count)
     song = _new_song(
         title=title,
         initial_bpm=tempo_schedule[0],
@@ -234,29 +235,6 @@ def _new_song(
         song.addMeasureHeader(header)
         track.measures.append(Measure(track, header))
     return song
-
-
-def _tempo_schedule(target_bpm: float, measure_count: int) -> list[int]:
-    """Approximate fractional BPM with integer tempos using error diffusion."""
-    if measure_count < 1:
-        raise ValueError("tempo schedule requires at least one measure")
-    lower = math.floor(target_bpm)
-    upper = math.ceil(target_bpm)
-    if lower == upper:
-        return [lower] * measure_count
-
-    target_bar_seconds = 240.0 / target_bpm
-    elapsed = 0.0
-    schedule: list[int] = []
-    for measure_index in range(measure_count):
-        desired_end = (measure_index + 1) * target_bar_seconds
-        tempo = min(
-            (lower, upper),
-            key=lambda candidate: abs(elapsed + 240.0 / candidate - desired_end),
-        )
-        schedule.append(tempo)
-        elapsed += 240.0 / tempo
-    return schedule
 
 
 def _attach_tempo_schedule(measures: list[Measure], schedule: list[int]) -> None:
