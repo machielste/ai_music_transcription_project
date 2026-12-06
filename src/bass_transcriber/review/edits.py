@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
-from itertools import groupby
+from itertools import groupby, product
 from typing import Literal, cast
 
 from bass_transcriber.review.score import (
@@ -31,11 +31,16 @@ from bass_transcriber.tab.fingering import (
     FINGERING_PROFILES,
     FingeringCandidate,
     FingeringEvent,
+    FingeringProfile,
     generate_candidates,
     normalize_profile_name,
     optimize_fingering,
 )
-from bass_transcriber.tab.timeline import ResolvedTabNote, _assign_distinct_chord_strings
+from bass_transcriber.tab.timeline import (
+    ResolvedTabNote,
+    _assign_distinct_chord_strings,
+    _chord_fingering_cost,
+)
 
 EditOp = Literal["add", "delete", "change"]
 ChangeKind = Literal["added", "removed", "changed", "refingered"]
@@ -161,6 +166,7 @@ def apply_edits(
     touched: list[tuple[int, int, Origin]] = []
     edited: dict[str, Origin] = {}
     needs_placement: set[str] = set()
+    placed_by: dict[int, tuple[str, Edit]] = {}  # Edits that set a placement, to verify.
     added = 0
 
     for index, edit in enumerate(edits, start=1):
@@ -186,6 +192,8 @@ def apply_edits(
                                      pinned=placement is not None and requested,
                                      kept=placement is not None)
                 _check_duplicate(notes.values(), new_note)
+                if placement is not None:
+                    _check_chord_string(score, notes.values(), new_note)
                 notes[note_id] = new_note
                 if placement is None:
                     needs_placement.add(note_id)
@@ -224,6 +232,8 @@ def apply_edits(
                     raise ValueError("the change leaves the note as it was")
                 others = [n for n in notes.values() if n.id != target.id]
                 _check_duplicate(others, updated)
+                if placement is not None:
+                    _check_chord_string(score, others, updated)
                 notes[target.id] = updated
                 edited[target.id] = edit.origin
                 unchanged = replace(updated, pinned=target.pinned, kept=target.kept) == target
@@ -238,11 +248,25 @@ def apply_edits(
                 else:
                     message = f"changed {_label(score, target)} to {_label(score, updated)}"
             outcomes.append(EditOutcome(index, edit, True, message))
+            if edit.string is not None and edit.op != "delete":
+                placed_by[index] = (note_id if edit.op == "add" else target.id, edit)
         except ValueError as error:
             outcomes.append(EditOutcome(index, edit, False, str(error)))
 
     revised = _refinger(score, list(notes.values()), touched, needs_placement, profile)
     validate_score(revised)
+    final = {note.id: note for note in revised.notes}
+    for index, (note_id, edit) in placed_by.items():
+        note = final.get(note_id)
+        wanted = edits[index - 1]
+        if note is None or note.string != wanted.string or (
+            wanted.fret is not None and note.fret != wanted.fret
+        ):
+            where = _label(score, note) if note else "nothing"
+            outcomes[index - 1] = EditOutcome(
+                index, edit, False,
+                f"the placement did not hold: the note ended up as {where}",
+            )
     return RevisionResult(revised, tuple(outcomes), _changes(score, revised, edited, touched))
 
 
@@ -305,6 +329,18 @@ def _lowest_fret(pitch: int, strings: Sequence[tuple[int, int]]) -> tuple[int, i
     candidates = generate_candidates(pitch, strings=strings, fret_count=MAX_FRET)
     best = min(candidates, key=lambda c: (c.fret, c.string))
     return best.string, best.fret
+
+
+def _check_chord_string(score: SongScore, others: Iterable[ScoreNote], note: ScoreNote) -> None:
+    """A placement may not take a string from a chord partner that must stay put."""
+    for other in others:
+        if other.start_slot == note.start_slot and other.string == note.string and (
+            other.pinned or other.kept
+        ):
+            raise ValueError(
+                f"{_label(score, other)} starts at the same time on the same string and stays "
+                "there; move or delete it earlier in the edit list, or choose another string"
+            )
 
 
 def _check_duplicate(existing: Iterable[ScoreNote], note: ScoreNote) -> None:
@@ -401,15 +437,49 @@ def _refinger(
     for group in groups:
         if len(group) < 2 or not any(index in free for index in group):
             continue
-        chord = [
-            ResolvedTabNote(notes[i].pitch, notes[i].start_slot, notes[i].end_slot,
-                            notes[i].string, notes[i].fret)
-            for i in group
-        ]
-        resolved = _assign_distinct_chord_strings(chord, score.strings, chord_profile)
-        for i, chord_note in zip(group, resolved, strict=True):
-            notes[i] = replace(notes[i], string=chord_note.string, fret=chord_note.fret)
+        for i, (string, fret) in zip(group, _chord_strings(
+            [notes[i] for i in group], [i in free for i in group], score.strings, chord_profile,
+        ), strict=True):
+            notes[i] = replace(notes[i], string=string, fret=fret)
     return replace(score, notes=tuple(notes))
+
+
+def _chord_strings(
+    chord: Sequence[ScoreNote],
+    movable: Sequence[bool],
+    strings: Sequence[tuple[int, int]],
+    profile: FingeringProfile | None,
+) -> list[tuple[int, int]]:
+    """Give every note of a chord its own string, moving only the movable notes.
+
+    Notes the player or a review pass placed stay where they are; their chord
+    partners move around them. Only when that is impossible does the general
+    resolver move a placed note too, and the edit that placed it is reported as
+    failed.
+    """
+    current = [FingeringCandidate(note.string, note.fret) for note in chord]
+    collides = len({note.string for note in chord}) < len(chord) or (
+        profile is not None and any(note.string == 5 and note.fret >= 5 for note in chord)
+    )
+    if not collides:
+        return [(c.string, c.fret) for c in current]
+    options = [
+        generate_candidates(note.pitch, strings=strings) if free else [place]
+        for note, free, place in zip(chord, movable, current, strict=True)
+    ]
+    combinations = [
+        combination for combination in product(*options)
+        if len({choice.string for choice in combination}) == len(combination)
+    ]
+    if combinations:
+        best = min(combinations,
+                   key=lambda combination: _chord_fingering_cost(combination, current, profile))
+        return [(choice.string, choice.fret) for choice in best]
+    resolved = _assign_distinct_chord_strings(
+        [ResolvedTabNote(n.pitch, n.start_slot, n.end_slot, n.string, n.fret) for n in chord],
+        strings, profile,
+    )
+    return [(note.string, note.fret) for note in resolved]
 
 
 def _changes(

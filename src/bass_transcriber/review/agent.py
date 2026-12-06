@@ -305,7 +305,8 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
   earlier version; audio_evidence measures the bass recording, which you cannot
   hear; model_notes lists the transcription model's raw output; check_edits
   validates your edits, lists the side effects and shows each changed bar as it
-  would read. Tool times are seconds (162.5) or a quoted clock time ("2:42.5").
+  would read. Tool times are seconds or a clock-time string, for example
+  {"start_seconds": 162.5} or {"start_seconds": "2:42.5"}.
 - Comments come first. Beyond them, the player's standing instructions below
   decide how freely you may fix other things on your own. Mark every such edit
   "own" and describe it in own_fixes (where and what, grouped by passage), so the

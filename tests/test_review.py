@@ -258,6 +258,31 @@ def test_an_edit_can_keep_a_note_where_it_is(song: Path) -> None:
     assert "leaves the note as it was" in same.outcomes[0].message
 
 
+def test_a_placement_moves_its_chord_partner_instead_of_being_undone(song: Path) -> None:
+    score = read_song_score(song)
+    # Bar 1 ends with E2 on D:2 and A2 on G:2 together. A2 moves to the D string.
+    result = apply_edits(score, [Edit("change", note="n4", string=2, fret=7, origin="own")],
+                         profile="balanced", new_id_prefix="x")
+    assert result.outcomes[0].applied
+    placed = next(n for n in result.score.notes if n.id == "n4")
+    partner = next(n for n in result.score.notes if n.id == "n3")
+    assert (placed.string, placed.fret) == (2, 7)
+    assert partner.string != 2 and partner.pitch == 40
+    assert any(c.automatic and (c.after or c.before).id == "n3"  # type: ignore[union-attr]
+               for c in result.changes)
+
+
+def test_a_placement_cannot_take_a_string_a_chord_partner_keeps(song: Path) -> None:
+    score = read_song_score(song)
+    result = apply_edits(score, [
+        Edit("change", note="n3", string=2, fret=2, origin="own"),  # Keep E2 on D:2.
+        Edit("change", note="n4", string=2, fret=7, origin="own"),  # A2 wants D:7 too.
+    ], profile="balanced", new_id_prefix="x")
+    assert [o.applied for o in result.outcomes] == [True, False]
+    assert "starts at the same time on the same string" in result.outcomes[1].message
+    assert next(n for n in result.score.notes if n.id == "n4").string == 1
+
+
 def test_kept_placements_survive_saving_a_version(song: Path, tmp_path: Path) -> None:
     session = ReviewSession.open(song)
     edits = tmp_path / "edits.json"
@@ -319,6 +344,9 @@ def test_tools_accept_seconds_and_clock_times(song: Path) -> None:
     by_seconds = tools.call("notes_in_range", {"start_seconds": 2, "end_seconds": 3.5})
     by_clock = tools.call("notes_in_range", {"start_seconds": "0:02", "end_seconds": "0:03.5"})
     assert by_clock == by_seconds and by_seconds["notes"]
+    # Seen in a real pass: the quotes ended up inside the string.
+    quoted = tools.call("notes_in_range", {"start_seconds": '"0:02"', "end_seconds": 3.5})
+    assert quoted == by_seconds
     with pytest.raises(ValueError, match="m:ss"):
         tools.call("notes_in_range", {"start_seconds": "two", "end_seconds": 3})
 

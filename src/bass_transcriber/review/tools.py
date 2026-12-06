@@ -34,7 +34,7 @@ Document = dict[str, Any]
 MAX_NOTES = 300
 MAX_RANGE_SECONDS = 120.0
 
-_TIME_HELP = 'seconds (162.5) or a quoted clock time ("2:42.5")'
+_TIME_HELP = 'seconds (162.5) or a clock time as a JSON string ("2:42.5")'
 _RANGE_PROPERTIES: Document = {
     "start_seconds": {"type": ["number", "string"],
                       "description": f"Song time where the range begins, in {_TIME_HELP}"},
@@ -307,7 +307,7 @@ def seconds_value(value: object) -> float:
     if isinstance(value, int | float):
         return float(value)
     if isinstance(value, str):
-        text = value.strip()
+        text = value.strip().strip("\"'").strip()  # Tolerate quotes inside the string.
         try:
             if ":" not in text:
                 return float(text)

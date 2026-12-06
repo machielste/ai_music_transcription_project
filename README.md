@@ -467,7 +467,11 @@ pitch, timing (in 32nd-note slots) or string and fret. There is no catalogue of
 error types. Edits name strings by letter (`"A"`) or Guitar Pro number. A
 placement the AI sets on purpose, for example "play this on the A string", is
 kept: automatic re-fingering never moves it, in this or a later revision. An
-edit giving a note's current string and fret keeps that note where it is. Other
+edit giving a note's current string and fret keeps that note where it is. In a
+chord, notes start together and need separate strings; a placed note keeps its
+string and its partners move. A placement that would take a string from a
+partner that must stay is rejected, and an edit whose placement does not hold
+after re-fingering is reported as failed. Other
 notes within one bar of an edit are re-fingered with the run's fingering style,
 detected from the fingering draft, debug log or run folder name. Everything
 farther away keeps its placement. Versions written before kept placements

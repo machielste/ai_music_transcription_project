@@ -41,6 +41,17 @@ transcripts; all are fixed:
   string numbers. One edit used the wrong string number. The view now writes
   `B1@A:2` and edits accept the string letter.
 
+A replay of the Perfect Love Affair pass with these fixes took 7 turns instead
+of 12 and one check_edits call instead of five. It found two more problems,
+both fixed:
+
+- A clock time arrived with the quotes inside the string (`"\"2:56.5\""`).
+  Times now tolerate that.
+- Chord string clean-up silently undid placements. In bar 73 an E moved from
+  D14 to G9 was put back because a grace D on G7 starts with it, while the edit
+  still reported success. Placed notes now keep their string and the partner
+  moves; a clash with a partner that must stay is rejected with the reason.
+
 Still open: a deletion re-fingers its neighbours too, although removing a stray
 note seldom calls for new fingering. A replay of past jobs with a debrief
 question at the end would show what friction remains.
