@@ -79,6 +79,20 @@ def test_beat_clock_starts_at_zero_without_a_lead_in() -> None:
     assert clock.seconds_at(0) == 0.0
 
 
+@pytest.mark.parametrize("lead_in", [0.06, 0.1, 0.2, 0.3])
+def test_short_lead_in_stays_within_the_players_tempo_limit(lead_in: float) -> None:
+    grid = _drifting_grid(lead_in=lead_in)
+    clock = slot_clock(grid)
+    assert isinstance(clock, BeatClock)
+    assert clock.lead_in_bars == 1
+    assert max(clock.tempo_schedule(14)) <= 1000  # the Tab Player refuses faster bars
+    downbeats = grid.downbeat_times_seconds
+    assert clock.slot_at(downbeats[0]) == 32  # bar 1 still starts on the first downbeat
+    # A capped lead-in plays long by at most the shortfall, and bar 1 catches up.
+    assert clock.seconds_at(32) - downbeats[0] <= max(0.0, 240 / 1000 - lead_in) + 1e-9
+    assert abs(clock.seconds_at(64) - downbeats[1]) < 0.015
+
+
 def test_beat_clock_restores_a_missed_downbeat() -> None:
     grid = _drifting_grid(drop_downbeat=4)
     clock = slot_clock(grid)

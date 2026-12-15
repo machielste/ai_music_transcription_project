@@ -98,7 +98,11 @@ in `downbeat_times_seconds`.
 
 GP5 and ToneLib store one integer tempo per bar. The exporter picks each bar's
 tempo by error diffusion so that playback reaches every detected bar line within
-a few milliseconds, and synchronized playback uses those same tempos.
+a few milliseconds, and synchronized playback uses those same tempos. No bar is
+faster than 1000 BPM, the most the Tab Player accepts. A lead-in shorter than a
+quarter of a second would need more, so it plays a little long and bar 1 catches
+up by its end. Whether ToneLib Jam handles lead-in bars of several hundred BPM
+has not been checked in the app.
 
 Without downbeats (the librosa fallback, an unknown meter, or older rhythm and
 fingering files) the original grid applies: one average tempo, bar 1 at 0:00 and

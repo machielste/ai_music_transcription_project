@@ -10,6 +10,8 @@ Playback formats store one integer tempo per bar. The beat clock chooses those
 tempos by error diffusion so that every bar line plays within a few
 milliseconds of its detected time, and ``seconds_at`` reports that realised
 playback time. ``slot_at`` places notes musically, between the detected beats.
+No bar is faster than ``MAX_BAR_TEMPO``, so a very short lead-in bar plays a
+little long and bar 1 catches up by its end.
 """
 
 from __future__ import annotations
@@ -27,6 +29,10 @@ BEATS_PER_BAR = 4
 SLOTS_PER_BAR = SLOTS_PER_BEAT * BEATS_PER_BAR
 # A first downbeat this close to 0:00 starts bar 1; no lead-in bar is needed.
 MIN_LEAD_IN_SECONDS = 0.05
+# The fastest bar tempo written; the Tab Player refuses faster ToneLib bars. A
+# lead-in shorter than one bar at this tempo plays a little long, and the next
+# bar catches up.
+MAX_BAR_TEMPO = 1000
 
 
 class SlotClock(Protocol):
@@ -171,8 +177,10 @@ def _diffused_tempos(bar_lines: list[float]) -> tuple[list[int], list[float]]:
     elapsed = bar_lines[0]
     for target in bar_lines[1:]:
         ideal = 240.0 / max(target - elapsed, 1e-3)
-        candidates = range(max(1, math.floor(ideal) - 1), math.ceil(ideal) + 2)
-        tempo = min(candidates, key=lambda c: abs(elapsed + 240.0 / c - target))
+        lowest = min(max(1, math.floor(ideal) - 1), MAX_BAR_TEMPO)
+        highest = min(math.ceil(ideal) + 1, MAX_BAR_TEMPO)
+        tempo = min(range(lowest, highest + 1),
+                    key=lambda c: abs(elapsed + 240.0 / c - target))
         starts.append(elapsed)
         tempos.append(tempo)
         elapsed += 240.0 / tempo
