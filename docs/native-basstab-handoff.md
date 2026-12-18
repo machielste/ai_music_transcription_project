@@ -205,15 +205,15 @@ it favours that version.
   until that is turned off or the song gets a heart.
 - After merging, install the Explorer menu again with
   `scripts/windows-context-menu.ps1`. Its commands run the branch that is checked out.
-- An earlier trial, `review/overhaul.py` with two tests and a README section, is in the
-  working tree without being committed. It works on ToneLib reviews and made version 2.
-  `whole_song.py` does the same job for `.basstab`. The untracked `data/` folder holds
-  fingering audits. Leave all of these alone unless the bassist says otherwise.
+- `review/overhaul.py` is the earlier trial that made version 2. It works on ToneLib
+  reviews only, and the player does not use it. `whole_song.py` does the same job for
+  `.basstab`, so build on that one.
+- The untracked `data/` folder holds fingering audits. Leave it alone unless the bassist
+  says otherwise.
 
 ## Checks
 
 In `transcriber_v3`: `uv run pytest`, `uv run ruff check .` and `uv run mypy src`. In
 `tab_player`: `uv run python -m unittest discover -s tests` and `npm.cmd test`. All passed
-on 18 December: 358 transcriber tests (two of them belong to the uncommitted trial), and
-93 Python and 63 JavaScript tests in the player. `tab_player/VALIDATION.md` lists what was
-checked in the real player.
+on 18 December: 358 transcriber tests, and 93 Python and 63 JavaScript tests in the
+player. `tab_player/VALIDATION.md` lists what was checked in the real player.
