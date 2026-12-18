@@ -132,6 +132,19 @@ class BeatClock:
             position = index + (seconds - beats[index]) / length
         return round(position * SLOTS_PER_BEAT)
 
+    def detected_seconds_at(self, slot: float) -> float:
+        """A slot's time between the detected beats: the exact inverse of ``slot_at``.
+
+        ``seconds_at`` gives the time a format with one integer tempo per bar
+        can play. Native scores store seconds, so they keep each beat's own
+        timing. Past the last beat, the last beat's length continues.
+        """
+        beats = self.beats
+        index = min(max(0, int(slot // SLOTS_PER_BEAT)), len(beats) - 1)
+        before = min(index, len(beats) - 2)
+        length = beats[before + 1] - beats[before]
+        return beats[index] + (slot / SLOTS_PER_BEAT - index) * length
+
     def seconds_at(self, slot: float) -> float:
         bar = max(0, int(slot // SLOTS_PER_BAR))
         last = len(self.tempos) - 1

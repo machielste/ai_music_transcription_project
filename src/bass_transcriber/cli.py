@@ -10,6 +10,7 @@ from typing import cast
 
 from bass_transcriber import __version__
 from bass_transcriber.diagnostics import collect_diagnostics, has_errors
+from bass_transcriber.export.basstab import export_draft
 from bass_transcriber.export.gp5 import write_gp5
 from bass_transcriber.export.json import read_notes_json, write_notes_json
 from bass_transcriber.export.midi import write_midi
@@ -106,6 +107,21 @@ def build_parser() -> argparse.ArgumentParser:
         default="balanced",
         help="hand-position/open-string policy, or 'legacy' to disable optimization",
     )
+
+    basstab_parser = export_subparsers.add_parser(
+        "basstab",
+        help="package a fingering draft and its recording for the Tab Player",
+    )
+    basstab_parser.add_argument("draft", type=Path, help="a .bass.fingering.json draft")
+    basstab_parser.add_argument(
+        "--audio", type=Path, required=True,
+        help="the original recording as FLAC; the path saved in a draft can be out of date",
+    )
+    basstab_parser.add_argument("--output", "-o", type=Path)
+    for name in ("title", "artist", "album"):
+        basstab_parser.add_argument(
+            f"--{name}", help=f"{name} to show instead of the recording's own tag",
+        )
 
     debug_parser = subparsers.add_parser("debug", help="open interactive debugging tools")
     debug_subparsers = debug_parser.add_subparsers(dest="debug_command", required=True)
@@ -282,6 +298,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "the BEADG range",
                 file=sys.stderr,
             )
+        return 0
+
+    if args.command == "export" and args.export_format == "basstab":
+        draft_path = cast(Path, args.draft)
+        if not draft_path.is_file():
+            parser.error(f"fingering draft does not exist: {draft_path}")
+        project_output = cast(Path | None, args.output)
+        if project_output is None:
+            base_name = draft_path.name.removesuffix(".bass.fingering.json")
+            project_output = draft_path.with_name(f"{base_name}.basstab")
+        try:
+            exported = export_draft(
+                draft_path, cast(Path, args.audio), project_output,
+                title=args.title, artist=args.artist, album=args.album,
+            )
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        score = exported.project.score
+        print(
+            f"Wrote {len(score.notes)} notes and {len(score.beats)} beats "
+            f"({exported.project.source['timing']}) to {exported.output}"
+        )
+        for warning in exported.warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
         return 0
 
     if args.command == "debug" and args.debug_command == "fingerings":

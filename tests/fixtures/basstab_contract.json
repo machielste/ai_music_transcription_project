@@ -1,0 +1,209 @@
+{
+  "about": "The .basstab format by example. This file is identical in transcriber_v3 and tab_player; change both together.",
+  "flac_base64": "ZkxhQwAAACIQABAAAAALAAJLAfQA8AAAPoARQxscPkSKqQRZUI6bPsKlhAAAKCAAAAByZWZlcmVuY2UgbGliRkxBQyAxLjQuMyAyMDIzMDYyMwAAAAD/+MQIAAQTBAAAP/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH//////gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////////ADQ//4xAgBAxMEAAA/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB//////4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//////////////8BHs//jECAIKAAAAIKT/+HQIAw5/hAAAAHzT",
+  "manifest": {
+    "format": "basstab",
+    "schema_version": 1,
+    "project_id": "51d55dd7-9eec-47dc-8024-b6fc20da0279",
+    "title": "Contract",
+    "artist": "Nobody",
+    "album": "",
+    "arrangement": "Bass",
+    "tuning": [23, 28, 33, 38, 43],
+    "duration": 2.0,
+    "audio_entry": "audio/original.flac",
+    "score_entry": "score.json",
+    "source": {"kind": "synthetic"}
+  },
+  "score": {
+    "beats": [
+      {"time": 0.5, "bar": true},
+      {"time": 0.754, "bar": false},
+      {"time": 1.011, "bar": false},
+      {"time": 1.263, "bar": false},
+      {"time": 1.52, "bar": true}
+    ],
+    "notes": [
+      {"id": "n1", "time": 0.5, "end": 0.63, "string": 1, "fret": 5, "techniques": ["slap"]},
+      {"id": "n2", "time": 0.64, "end": 0.7, "string": 1, "fret": 5, "techniques": ["slap", "ghost"]},
+      {"id": "n3", "time": 0.754, "end": 0.9, "string": 3, "fret": 7, "techniques": ["pop"]},
+      {"id": "n4", "time": 0.9, "end": 0.95, "string": 4, "fret": 9, "techniques": ["pop", "ghost"]},
+      {"id": "n5", "time": 1.011, "end": 1.263, "string": 2, "fret": 5, "slide_to": 9},
+      {"id": "n6", "time": 1.263, "end": 1.4, "string": 2, "fret": 9, "slide_unpitched_to": 3},
+      {"id": "n7", "time": 1.4, "end": 1.52, "string": 2, "fret": 3, "slide_to": 0},
+      {"id": "n8", "time": 1.52, "end": 1.9, "string": 0, "fret": 2, "techniques": ["palm_mute"]},
+      {"id": "n9", "time": 1.52, "end": 1.8, "string": 4, "fret": 12, "techniques": ["harmonic"]}
+    ]
+  },
+  "valid": [
+    {
+      "name": "five strings with techniques, slides and a chord; the file order does not matter",
+      "score": {
+        "beats": [
+          {"time": 0.5, "bar": true},
+          {"time": 0.754, "bar": false},
+          {"time": 1.011, "bar": false},
+          {"time": 1.263, "bar": false},
+          {"time": 1.52, "bar": true}
+        ],
+        "notes": [
+          {"id": "n9", "time": 1.52, "end": 1.8, "string": 4, "fret": 12, "techniques": ["harmonic"]},
+          {"id": "n8", "time": 1.52, "end": 1.9, "string": 0, "fret": 2, "techniques": ["palm_mute"]},
+          {"id": "n7", "time": 1.4, "end": 1.52, "string": 2, "fret": 3, "slide_to": 0},
+          {"id": "n6", "time": 1.263, "end": 1.4, "string": 2, "fret": 9, "slide_unpitched_to": 3},
+          {"id": "n5", "time": 1.011, "end": 1.263, "string": 2, "fret": 5, "slide_to": 9},
+          {"id": "n4", "time": 0.9, "end": 0.95, "string": 4, "fret": 9, "techniques": ["pop", "ghost"]},
+          {"id": "n3", "time": 0.754, "end": 0.9, "string": 3, "fret": 7, "techniques": ["pop"]},
+          {"id": "n2", "time": 0.64, "end": 0.7, "string": 1, "fret": 5, "techniques": ["slap", "ghost"]},
+          {"id": "n1", "time": 0.5, "end": 0.63, "string": 1, "fret": 5, "techniques": ["slap"]}
+        ]
+      },
+      "expected": {
+        "strings": ["B", "E", "A", "D", "G"],
+        "tuning": [23, 28, 33, 38, 43],
+        "duration": 2.0,
+        "beats": [
+          {"time": 0.5, "bar": true},
+          {"time": 0.754, "bar": false},
+          {"time": 1.011, "bar": false},
+          {"time": 1.263, "bar": false},
+          {"time": 1.52, "bar": true}
+        ],
+        "notes": [
+          {"id": "n1", "time": 0.5, "end": 0.63, "string": 1, "fret": 5, "techniques": ["slap"]},
+          {"id": "n2", "time": 0.64, "end": 0.7, "string": 1, "fret": 5, "techniques": ["slap", "ghost"]},
+          {"id": "n3", "time": 0.754, "end": 0.9, "string": 3, "fret": 7, "techniques": ["pop"]},
+          {"id": "n4", "time": 0.9, "end": 0.95, "string": 4, "fret": 9, "techniques": ["pop", "ghost"]},
+          {"id": "n5", "time": 1.011, "end": 1.263, "string": 2, "fret": 5, "slide_to": 9},
+          {"id": "n6", "time": 1.263, "end": 1.4, "string": 2, "fret": 9, "slide_unpitched_to": 3},
+          {"id": "n7", "time": 1.4, "end": 1.52, "string": 2, "fret": 3, "slide_to": 0},
+          {"id": "n8", "time": 1.52, "end": 1.9, "string": 0, "fret": 2, "techniques": ["palm_mute"]},
+          {"id": "n9", "time": 1.52, "end": 1.8, "string": 4, "fret": 12, "techniques": ["harmonic"]}
+        ]
+      }
+    },
+    {
+      "name": "four strings without beats, and a note that outlasts the recording",
+      "manifest": {"tuning": [28, 33, 38, 43]},
+      "score": {
+        "beats": [],
+        "notes": [{"id": "a", "time": 0, "end": 2.5, "string": 0, "fret": 0}, {"id": "b", "time": 0, "end": 0.25, "string": 3, "fret": 24}]
+      },
+      "expected": {
+        "strings": ["E", "A", "D", "G"],
+        "tuning": [28, 33, 38, 43],
+        "duration": 2.5,
+        "beats": [],
+        "notes": [{"id": "a", "time": 0.0, "end": 2.5, "string": 0, "fret": 0}, {"id": "b", "time": 0.0, "end": 0.25, "string": 3, "fret": 24}]
+      }
+    },
+    {
+      "name": "imported attacks may have no length, overlap on a string, use fret 36 and carry both slides",
+      "score": {
+        "beats": [
+          {"time": 0.5, "bar": true},
+          {"time": 0.754, "bar": false},
+          {"time": 1.011, "bar": false},
+          {"time": 1.263, "bar": false},
+          {"time": 1.52, "bar": true}
+        ],
+        "notes": [
+          {"id": "x", "time": 0.5, "end": 0.5, "string": 1, "fret": 36},
+          {"id": "y", "time": 0.6, "end": 1.5, "string": 1, "fret": 4, "slide_to": 0, "slide_unpitched_to": 7},
+          {"id": "z", "time": 0.9, "end": 1.0, "string": 1, "fret": 4}
+        ]
+      },
+      "expected": {
+        "strings": ["B", "E", "A", "D", "G"],
+        "tuning": [23, 28, 33, 38, 43],
+        "duration": 2.0,
+        "beats": [
+          {"time": 0.5, "bar": true},
+          {"time": 0.754, "bar": false},
+          {"time": 1.011, "bar": false},
+          {"time": 1.263, "bar": false},
+          {"time": 1.52, "bar": true}
+        ],
+        "notes": [
+          {"id": "x", "time": 0.5, "end": 0.5, "string": 1, "fret": 36},
+          {"id": "y", "time": 0.6, "end": 1.5, "string": 1, "fret": 4, "slide_to": 0, "slide_unpitched_to": 7},
+          {"id": "z", "time": 0.9, "end": 1.0, "string": 1, "fret": 4}
+        ]
+      }
+    },
+    {
+      "name": "empty fields mean nothing, technique order is fixed, ids break ties and unknown keys are ignored",
+      "score": {
+        "beats": [
+          {"time": 0.5, "bar": true},
+          {"time": 0.754, "bar": false},
+          {"time": 1.011, "bar": false},
+          {"time": 1.263, "bar": false},
+          {"time": 1.52, "bar": true}
+        ],
+        "future": 1,
+        "notes": [
+          {"id": "b", "time": 1, "end": 2, "string": 2, "fret": 3, "techniques": ["bend", "pinch_harmonic", "ghost", "pop"], "vibrato": 2},
+          {"id": "a", "time": 1, "end": 2, "string": 2, "fret": 3, "techniques": [], "slide_to": null, "slide_unpitched_to": null}
+        ]
+      },
+      "manifest": {"tuning": [21, 28, 33, 38, 43], "future": {"any": "thing"}},
+      "expected": {
+        "strings": ["A", "E", "A", "D", "G"],
+        "tuning": [21, 28, 33, 38, 43],
+        "duration": 2.0,
+        "beats": [
+          {"time": 0.5, "bar": true},
+          {"time": 0.754, "bar": false},
+          {"time": 1.011, "bar": false},
+          {"time": 1.263, "bar": false},
+          {"time": 1.52, "bar": true}
+        ],
+        "notes": [
+          {"id": "a", "time": 1.0, "end": 2.0, "string": 2, "fret": 3},
+          {"id": "b", "time": 1.0, "end": 2.0, "string": 2, "fret": 3, "techniques": ["pop", "ghost", "pinch_harmonic", "bend"]}
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {"name": "another format", "about": "format", "set": [[["manifest", "format"], "songbook"]]},
+    {"name": "a newer version", "about": "schema_version", "set": [[["manifest", "schema_version"], 2]]},
+    {"name": "a version that is not a number", "about": "schema_version", "set": [[["manifest", "schema_version"], true]]},
+    {"name": "no title", "about": "title", "set": [[["manifest", "title"], " "]]},
+    {"name": "an artist that is not text", "about": "artist", "set": [[["manifest", "artist"], 5]]},
+    {"name": "a project id that is not a UUID", "about": "project_id", "set": [[["manifest", "project_id"], "song-1"]]},
+    {"name": "no source kind", "about": "source", "set": [[["manifest", "source"], {}]]},
+    {"name": "three strings", "about": "tuning", "set": [[["manifest", "tuning"], [28, 33, 38]]]},
+    {"name": "strings from high to low", "about": "tuning", "set": [[["manifest", "tuning"], [43, 38, 33, 28]]]},
+    {"name": "a fractional open pitch", "about": "tuning", "set": [[["manifest", "tuning"], [28.5, 33, 38, 43]]]},
+    {"name": "no duration", "about": "duration", "set": [[["manifest", "duration"], 0]]},
+    {"name": "a score outside the archive", "about": "score_entry", "set": [[["manifest", "score_entry"], "../score.json"]]},
+    {"name": "an absolute audio path", "about": "audio_entry", "set": [[["manifest", "audio_entry"], "/audio/original.flac"]]},
+    {"name": "a Windows audio path", "about": "audio_entry", "set": [[["manifest", "audio_entry"], "C:\\original.flac"]]},
+    {"name": "an audio entry that is not there", "about": "audio/other.flac", "set": [[["manifest", "audio_entry"], "audio/other.flac"]]},
+    {"name": "audio that is not FLAC", "about": "FLAC", "set": [[["manifest", "audio_entry"], "score.json"]]},
+    {"name": "no beats list", "about": "beats", "set": [[["score", "beats"], null]]},
+    {"name": "beats that stand still", "about": "time", "set": [[["score", "beats", 1, "time"], 0.5]]},
+    {"name": "a beat without a bar flag", "about": "bar", "set": [[["score", "beats", 1, "bar"], 1]]},
+    {"name": "no notes", "about": "no notes", "set": [[["score", "notes"], []]]},
+    {"name": "a repeated id", "about": "id", "set": [[["score", "notes", 1, "id"], "n1"]]},
+    {"name": "a numeric id", "about": "id", "set": [[["score", "notes", 0, "id"], 1]]},
+    {"name": "a negative time", "about": "time", "set": [[["score", "notes", 0, "time"], -0.1]]},
+    {"name": "a time in text", "about": "time", "set": [[["score", "notes", 0, "time"], "0.5"]]},
+    {"name": "a time of true", "about": "time", "set": [[["score", "notes", 0, "time"], true]]},
+    {"name": "a time beyond a day", "about": "time", "set": [[["score", "notes", 0, "time"], 1e+300]]},
+    {"name": "an end before the start", "about": "ends before", "set": [[["score", "notes", 0, "end"], 0.4]]},
+    {"name": "a missing end", "about": "end", "set": [[["score", "notes", 0, "end"], null]]},
+    {"name": "a string above the tuning", "about": "string", "set": [[["score", "notes", 0, "string"], 5]]},
+    {"name": "a negative string", "about": "string", "set": [[["score", "notes", 0, "string"], -1]]},
+    {"name": "a fractional string", "about": "string", "set": [[["score", "notes", 0, "string"], 1.0]]},
+    {"name": "a fret above the neck", "about": "fret", "set": [[["score", "notes", 0, "fret"], 37]]},
+    {"name": "a fret of true", "about": "fret", "set": [[["score", "notes", 0, "fret"], true]]},
+    {"name": "an unknown technique", "about": "techniques", "set": [[["score", "notes", 0, "techniques"], ["wobble"]]]},
+    {"name": "a repeated technique", "about": "techniques", "set": [[["score", "notes", 0, "techniques"], ["slap", "slap"]]]},
+    {"name": "techniques in text", "about": "techniques", "set": [[["score", "notes", 0, "techniques"], "slap"]]},
+    {"name": "a slide off the neck", "about": "slide_to", "set": [[["score", "notes", 0, "slide_to"], 37]]},
+    {"name": "an unpitched slide below the nut", "about": "slide_unpitched_to", "set": [[["score", "notes", 0, "slide_unpitched_to"], -1]]}
+  ]
+}

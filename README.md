@@ -159,6 +159,32 @@ The standalone converter never overwrites existing output files. Desktop draft
 re-exports replace the companion project to keep it synchronized with the GP5.
 API callers can request the companion with `process_song(..., generate_tonelib=True)`.
 
+### Tab Player project export (opt-in)
+
+Package an editable fingering draft and its original recording as one
+`.basstab` file for the sibling Tab Player:
+
+```powershell
+uv run bass-transcriber export basstab "outputs\run\song.bass.fingering.json" `
+  --audio "outputs\run\song.flac" --output "outputs\native\song.basstab"
+```
+
+No model runs. The draft's strings, frets and quantized notes are used as they
+are, and the FLAC is embedded byte for byte. Give the recording explicitly: the
+path saved in a draft can be out of date. Other audio formats are not converted
+yet. Title, artist and album come from the recording's tags; `--title`,
+`--artist` and `--album` override them. An existing file is never replaced.
+
+Notes are stored in seconds and keep the timing of each detected beat. GP5 and
+ToneLib store one whole-number tempo per bar, so the same note can differ by a
+few hundredths of a second between the two. The format is described in
+[`docs/basstab-format.md`](docs/basstab-format.md). It can hold ghost notes, slap,
+pop, slides and other techniques, but transcriptions do not contain any yet.
+Review, the GUI and the Explorer menu still use ToneLib `.song` projects.
+
+`uv run python scripts/basstab_demo.py <folder>` generates a 50-second project,
+music included, that shows every technique and a list of what to look for.
+
 ### Windows Explorer right-click menu
 
 Install the menu for your Windows account from this repository (no administrator

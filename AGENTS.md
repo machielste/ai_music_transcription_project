@@ -14,7 +14,9 @@ treating its scope as a requirement.
 - `src/bass_transcriber/context_menu.py`: Explorer menu definitions and registry writes.
 - `scripts/windows-context-menu.ps1`: interactive-user menu installer.
 - `src/bass_transcriber/tab/`: fingering, rhythm quantization, and note placement.
-- `src/bass_transcriber/export/`: GP5, MIDI, and ToneLib export.
+- `src/bass_transcriber/export/`: GP5, MIDI, ToneLib and `.basstab` export.
+- `src/bass_transcriber/native_score.py`: the `.basstab` score, described in
+  `docs/basstab-format.md`.
 - `src/bass_transcriber/review/`: comment-driven review sessions and AI revision
   passes, run by the sibling Tab Player (`python -m bass_transcriber.review`).
 - `tests/`: automated checks.
@@ -99,7 +101,9 @@ uv run mypy src
 
 Run checks appropriate to the change. Fingering and Explorer changes should cover
 `tests/test_fingering.py` and `tests/test_context_menu.py`; ToneLib export changes
-should cover `tests/test_tonelib.py`. Review engine changes should cover
+should cover `tests/test_tonelib.py`. Changes to the `.basstab` format need
+`docs/basstab-format.md`, the Tab Player's reader and both copies of
+`tests/fixtures/basstab_contract.json`. Review engine changes should cover
 `tests/test_review.py`; mock the Claude runner rather than calling `claude` in
 tests. Prefer existing fixtures and mocked model inference for routine
 verification. Run expensive transcription only when needed to establish behavior
