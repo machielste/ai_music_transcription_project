@@ -9,7 +9,10 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import soundfile  # type: ignore[import-untyped]
+
 from bass_transcriber.debug import DebugRun, analyze_audio_file
+from bass_transcriber.export.basstab import export_draft, prepare_recording
 from bass_transcriber.export.fingering_json import (
     read_fingering_json,
     write_fingering_json,
@@ -54,6 +57,7 @@ class ProcessingResult:
     reused_raw_notes: bool = False
     tonelib_song: Path | None = None
     bass_stem: Path | None = None
+    basstab: Path | None = None
 
 
 def output_path_for(source: Path, destination: Path) -> Path:
@@ -76,6 +80,11 @@ def fingering_path_for(source: Path, destination: Path) -> Path:
     return destination / f"{source.stem}.bass.fingering.json"
 
 
+def basstab_path_for(source: Path, destination: Path) -> Path:
+    """Return the native Tab Player project path for a song."""
+    return destination / f"{source.stem}.basstab"
+
+
 def process_song(
     source: Path,
     destination: Path,
@@ -89,12 +98,14 @@ def process_song(
     five_string: bool = True,
     generate_gp5: bool = True,
     generate_tonelib: bool = False,
+    generate_basstab: bool = False,
     output_stem: str | None = None,
     progress: ProgressCallback | None = None,
 ) -> ProcessingResult:
-    """Run transcription through an editable draft and optionally write GP5.
+    """Run transcription through an editable draft and write the chosen formats.
 
-    ``output_stem`` names generated artifacts without changing the source identity.
+    ``generate_basstab`` needs neither GP5 nor ToneLib output. ``output_stem``
+    names generated artifacts without changing the source identity.
     """
     if not source.is_file():
         raise FileNotFoundError(f"music file does not exist: {source}")
@@ -110,6 +121,9 @@ def process_song(
     destination.mkdir(parents=True, exist_ok=True)
     final_output = output_path_for(naming_source, destination)
     final_song = final_output.with_suffix(".song") if generate_tonelib else None
+    final_basstab = basstab_path_for(naming_source, destination) if generate_basstab else None
+    if final_basstab is not None and final_basstab.exists():
+        raise FileExistsError(f"output already exists: {final_basstab}")
     final_debug_log = debug_path_for(naming_source, destination)
     final_raw_notes = raw_notes_path_for(naming_source, destination)
     final_fingering_draft = fingering_path_for(naming_source, destination)
@@ -140,6 +154,7 @@ def process_song(
             "tuning": "BEADG" if five_string else "EADG",
             "generate_gp5": generate_gp5,
             "generate_tonelib": generate_tonelib,
+            "generate_basstab": generate_basstab,
             "output_stem": output_stem,
         },
         ffmpeg_path=ffmpeg,
@@ -171,6 +186,9 @@ def process_song(
                 transcription_audio = raw_document.transcription_audio
                 # Never apply an unrelated or modified stem to a reused transcription.
                 candidate = transcription_audio
+                if candidate is not None and not candidate.is_file():
+                    # The run folder moved since; its stem is still beside the notes.
+                    candidate = raw_notes_input.with_name(candidate.name)
                 if (
                     separation_metadata is not None
                     and candidate is not None and candidate.is_file()
@@ -327,6 +345,20 @@ def process_song(
                     )
                 with debug_run.stage("gp5_copy_to_destination"):
                     shutil.copy2(temporary_gp5, final_output)
+            basstab_warnings: tuple[str, ...] = ()
+            if final_basstab is not None:
+                _notify(progress, 0.97, "Writing the Tab Player project")
+                with debug_run.stage("basstab_export"):
+                    recording = prepare_recording(source, work)
+                    basstab_warnings = export_draft(
+                        final_fingering_draft, recording, final_basstab,
+                    ).warnings
+                    analysed = wav_seconds(wav)
+                    if abs(recording.duration - analysed) > 0.001:
+                        basstab_warnings += (
+                            f"The embedded recording lasts {recording.duration:.3f}s but "
+                            f"{analysed:.3f}s were analysed; check the timing.",
+                        )
             pruned_chord_details = [
                 {
                     **asdict(chord),
@@ -351,7 +383,9 @@ def process_song(
                 },
             )
 
-        pipeline_warnings: list[str] = []
+        pipeline_warnings: list[str] = list(basstab_warnings)
+        for text in basstab_warnings:
+            debug_run.add_warning(text, category="basstab_recording")
         if export_result.dropped_pitches:
             pitch_counts = {
                 pitch: export_result.dropped_pitches.count(pitch)
@@ -434,13 +468,16 @@ def process_song(
                 "fingering_draft": str(final_fingering_draft.resolve()),
                 "gp5": str(final_output.resolve()) if generate_gp5 else None,
                 "tonelib_song": str(final_song.resolve()) if final_song and generate_gp5 else None,
+                "basstab": str(final_basstab.resolve()) if final_basstab else None,
                 "reused_raw_notes": reused_raw_notes,
                 "bass_stem": str(bass_stem.resolve()) if bass_stem else None,
             },
         )
         debug_run.finish_success()
         debug_run.write(final_debug_log)
-        completed_artifact = final_output if generate_gp5 else final_fingering_draft
+        completed_artifact = final_basstab or (
+            final_output if generate_gp5 else final_fingering_draft
+        )
         _notify(progress, 1.0, f"Finished: {completed_artifact.name}")
         return ProcessingResult(
             output=final_output,
@@ -459,6 +496,7 @@ def process_song(
             reused_raw_notes=reused_raw_notes,
             tonelib_song=final_song,
             bass_stem=bass_stem,
+            basstab=final_basstab,
         )
     except Exception as error:
         if not reused_raw_notes:
@@ -570,6 +608,12 @@ def _export_tonelib_for_result(result: ProcessingResult) -> None:
         staged = Path(temporary) / result.tonelib_song.name
         write_tonelib_song(result.output, audio, staged)
         staged.replace(result.tonelib_song)
+
+
+def wav_seconds(wav: Path) -> float:
+    """Length of the decoded audio that the analysis used."""
+    info = soundfile.info(str(wav))
+    return float(info.frames / info.samplerate)
 
 
 def _convert_to_wav(ffmpeg: str, source: Path, output: Path) -> None:

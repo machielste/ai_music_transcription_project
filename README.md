@@ -159,7 +159,20 @@ The standalone converter never overwrites existing output files. Desktop draft
 re-exports replace the companion project to keep it synchronized with the GP5.
 API callers can request the companion with `process_song(..., generate_tonelib=True)`.
 
-### Tab Player project export (opt-in)
+### Tab Player projects (opt-in)
+
+Turn a recording into a `.basstab` project in a new folder under `outputs`:
+
+```powershell
+uv run bass-transcriber generate "song.flac" --strings 5 --fingering-profile combined
+```
+
+This separates the bass, transcribes it, finds the beats, cleans up false
+retriggers and writes `song.basstab` with the fingering draft, raw notes, bass
+stem and debug log beside it. `--raw-notes` reuses an earlier run's notes, and its
+verified stem, without running either model again. `--gp5` and `--tonelib` add
+those formats. MP3, Ogg, M4A and WAV recordings are embedded as FLAC; FFmpeg
+decodes them exactly as it did for the analysis, so the timing is the same.
 
 Package an editable fingering draft and its original recording as one
 `.basstab` file for the sibling Tab Player:
@@ -171,8 +184,7 @@ uv run bass-transcriber export basstab "outputs\run\song.bass.fingering.json" `
 
 No model runs. The draft's strings, frets and quantized notes are used as they
 are, and the FLAC is embedded byte for byte. Give the recording explicitly: the
-path saved in a draft can be out of date. Other audio formats are not converted
-yet. Title, artist and album come from the recording's tags; `--title`,
+path saved in a draft can be out of date. Title, artist and album come from the recording's tags; `--title`,
 `--artist` and `--album` override them. An existing file is never replaced.
 
 Notes are stored in seconds and keep the timing of each detected beat. GP5 and

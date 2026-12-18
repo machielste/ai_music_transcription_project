@@ -666,6 +666,17 @@ def test_separation_routes_stem_to_transcription_and_cleanup_only(
     )
     assert reused.bass_stem.is_file()
     assert inputs["cleanup"] == reused.bass_stem
+    # A run folder that was moved still offers its own stem, if it is the same one.
+    moved = destination.rename(tmp_path / "moved")
+    for note, expected in (("same", True), ("other", False)):
+        if not expected:
+            (moved / result.bass_stem.name).write_bytes(b"another stem")
+        again = pipeline.process_song(
+            source, tmp_path / note, raw_notes_input=moved / result.raw_notes.name,
+            merge_sustained_retriggers=True, generate_gp5=False,
+        )
+        assert (again.bass_stem is not None) == expected
+        assert (inputs["cleanup"] == again.bass_stem) == expected
 
 
 def test_separation_failure_stops_pipeline_and_retains_debug_log(

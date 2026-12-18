@@ -20,6 +20,8 @@ from bass_transcriber.fingering_debug import (
     serve_fingering_debugger,
 )
 from bass_transcriber.models import BassInstrument
+from bass_transcriber.output_folders import create_run_folder
+from bass_transcriber.pipeline import process_song
 from bass_transcriber.rhythm import detect_rhythm
 from bass_transcriber.separation import separate_bass
 from bass_transcriber.tab import FINGERING_PROFILES
@@ -75,6 +77,26 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe_parser.add_argument(
         "--separate-bass", action="store_true",
         help="separate and retain a bass WAV before electric-bass-conditioned transcription",
+    )
+
+    generate_parser = subparsers.add_parser(
+        "generate", help="turn a recording into a Tab Player project in a new run folder",
+    )
+    generate_parser.add_argument("audio", type=Path)
+    generate_parser.add_argument("--output-root", type=Path, default=Path("outputs"))
+    generate_parser.add_argument(
+        "--strings", type=int, choices=(4, 5), default=5, help="4=EADG, 5=BEADG",
+    )
+    generate_parser.add_argument(
+        "--fingering-profile", choices=FINGERING_PROFILES, default="balanced",
+    )
+    generate_parser.add_argument(
+        "--raw-notes", type=Path,
+        help="reuse a .raw.notes.json file instead of separating and transcribing again",
+    )
+    generate_parser.add_argument("--gp5", action="store_true", help="also write Guitar Pro 5")
+    generate_parser.add_argument(
+        "--tonelib", action="store_true", help="also write GP5 and a ToneLib Jam project",
     )
 
     export_parser = subparsers.add_parser("export", help="export a transcription artifact")
@@ -244,6 +266,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Wrote {len(notes)} notes to {output}")
         return 0
 
+    if args.command == "generate":
+        audio = cast(Path, args.audio)
+        if not audio.is_file():
+            parser.error(f"audio file does not exist: {audio}")
+        raw_notes = cast(Path | None, args.raw_notes)
+        if raw_notes is not None and not raw_notes.is_file():
+            parser.error(f"notes JSON does not exist: {raw_notes}")
+        folder = create_run_folder(
+            audio, cast(Path, args.output_root), args.strings, args.fingering_profile,
+        )
+        try:
+            result = process_song(
+                audio, folder,
+                separate_bass=raw_notes is None, merge_sustained_retriggers=True,
+                raw_notes_input=raw_notes, five_string=args.strings == 5,
+                fingering_profile=args.fingering_profile,
+                generate_gp5=args.gp5 or args.tonelib, generate_tonelib=args.tonelib,
+                generate_basstab=True,
+                progress=lambda fraction, message: print(
+                    f"{fraction:4.0%} {message}", file=sys.stderr,
+                ),
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"Generation failed: {error}. See {folder}", file=sys.stderr)
+            return 1
+        print(f"Wrote {result.note_count} notes at {result.bpm:.3f} BPM to {result.basstab}")
+        for warning in result.warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
+        return 0
+
     if args.command == "export" and args.export_format == "midi":
         notes_path = cast(Path, args.notes)
         if not notes_path.is_file():
@@ -322,6 +374,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for warning in exported.warnings:
             print(f"Warning: {warning}", file=sys.stderr)
+        if exported.dropped_notes:
+            print(
+                f"The draft had already left out {exported.dropped_notes} notes outside "
+                "the tuning's range", file=sys.stderr,
+            )
         return 0
 
     if args.command == "debug" and args.debug_command == "fingerings":

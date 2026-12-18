@@ -37,6 +37,7 @@ the score and 1 GiB for the audio.
 | `title`, `arrangement` | Text, not empty |
 | `artist`, `album` | Text, may be empty or absent |
 | `tuning` | Four or five open MIDI pitches, lowest string first, such as `[23, 28, 33, 38, 43]` |
+| `year` | Optional release year, only shown |
 | `duration` | Length of the decoded recording in seconds |
 | `audio_entry`, `score_entry` | Entry names. The audio must be FLAC |
 | `source` | Where the score came from. `kind` is required; see below |

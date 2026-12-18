@@ -4,6 +4,8 @@ import base64
 import bisect
 import copy
 import json
+import shutil
+import subprocess
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -13,9 +15,11 @@ import numpy as np
 import pytest
 import soundfile
 
+import bass_transcriber.pipeline as pipeline
 from bass_transcriber.cli import main
 from bass_transcriber.export.basstab import (
     export_draft,
+    prepare_recording,
     read_basstab,
     read_recording,
     write_basstab,
@@ -398,3 +402,101 @@ def test_basstab_command(
     with pytest.raises(SystemExit):
         main(command)
     assert "already exists" in capsys.readouterr().err
+
+
+# Straight from the pipeline
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs FFmpeg")
+CLICK_SECONDS = 1.25
+
+
+def _clicks(path: Path, *options: str) -> Path:
+    """A real encoded file with silence, then a click at a known time."""
+    samples = np.zeros((44100 * 5, 2), dtype="float32")
+    start = round(CLICK_SECONDS * 44100)
+    fade = np.exp(-np.arange(4000) / 600)
+    samples[start:start + 4000] = (0.8 * fade * np.sin(np.arange(4000) * 0.2))[:, None]
+    wav = path.with_name("clicks.source.wav")
+    soundfile.write(wav, samples, 44100, subtype="PCM_24")
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(wav), "-metadata",
+                    "title=Clicks", "-metadata", "date=1990-05-01", *options, str(path)],
+                   check=True)
+    wav.unlink()
+    return path
+
+
+def _first_attack(path: Path) -> float:
+    samples, rate = soundfile.read(path, always_2d=True)
+    return float(np.argmax(np.abs(samples).max(axis=1) > 0.05)) / rate
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("name", "options"), [
+    ("a.flac", ()), ("a.wav", ("-c:a", "pcm_s16le")), ("a.mp3", ("-b:a", "192k")),
+    ("a.ogg", ("-c:a", "libvorbis")), ("a.m4a", ("-c:a", "aac")),
+])
+def test_every_input_format_keeps_its_analysed_timing(
+    tmp_path: Path, name: str, options: tuple[str, ...],
+) -> None:
+    source = _clicks(tmp_path / name, *options)
+    analysed = tmp_path / "analysed.wav"
+    pipeline._convert_to_wav("ffmpeg", source, analysed)
+    recording = prepare_recording(source, tmp_path)
+
+    assert (recording.path == source) == (name == "a.flac")
+    details, reference = soundfile.info(recording.path), soundfile.info(analysed)
+    assert (details.samplerate, details.channels) == (44100, 2)
+    assert details.frames == reference.frames  # Same encoder delay and padding.
+    assert _first_attack(recording.path) == pytest.approx(_first_attack(analysed), abs=0.0005)
+    if name.endswith((".flac", ".mp3", ".m4a")):
+        assert (recording.title, recording.year) == ("Clicks", 1990)
+
+
+@needs_ffmpeg
+def test_process_song_writes_a_native_project_without_gp5(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _clicks(tmp_path / "song.mp3", "-b:a", "192k")
+    grid = replace(_human_grid(lead_in=0.6, bars=2), onset_delay_seconds=0.02)
+    played = grid.downbeat_times_seconds[1]
+    notes = [BassNote(33, played + 0.02, played + 0.5, "electric_bass")]
+    monkeypatch.setattr(pipeline, "transcribe_bass", lambda *a, **k: notes)
+    monkeypatch.setattr(pipeline, "detect_rhythm", lambda *a, **k: grid)
+    monkeypatch.setattr(pipeline, "write_gp5", lambda *a, **k: pytest.fail("GP5 is not needed"))
+
+    result = pipeline.process_song(source, tmp_path / "out", generate_gp5=False,
+                                   generate_basstab=True, five_string=False)
+
+    assert result.basstab == tmp_path / "out" / "song.basstab" and result.warnings == ()
+    project = read_basstab(result.basstab)
+    assert (project.title, project.year) == ("Clicks", 1990)
+    assert project.score.tuning == EADG
+    assert project.score.notes[0].time == pytest.approx(played, abs=1e-6)
+    assert project.score.notes[0].techniques == ()
+    assert result.fingering_draft.is_file() and result.raw_notes.is_file()
+    log = json.loads(result.debug_log.read_text(encoding="utf-8"))
+    assert log["result"]["basstab"] == str(result.basstab.resolve())
+    # A second run must not replace it, and must say so before any long work.
+    monkeypatch.setattr(pipeline, "transcribe_bass", lambda *a, **k: pytest.fail("too late"))
+    with pytest.raises(FileExistsError):
+        pipeline.process_song(source, tmp_path / "out", generate_gp5=False, generate_basstab=True)
+
+
+@needs_ffmpeg
+def test_generate_command_uses_a_fresh_run_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = _clicks(tmp_path / "song.wav")
+    monkeypatch.setattr(pipeline, "separate_bass_audio", lambda wav, stem, **k: (
+        shutil.copy(wav, stem), {"model": "test"})[1])
+    monkeypatch.setattr(pipeline, "transcribe_bass",
+                        lambda *a, **k: [BassNote(33, 1.0, 1.4, "electric_bass")])
+    monkeypatch.setattr(pipeline, "detect_rhythm", lambda *a, **k: _human_grid(lead_in=0.6, bars=2))
+    command = ["generate", str(source), "--output-root", str(tmp_path / "runs"), "--strings", "4"]
+    assert main(command) == 0 and main(command) == 0
+    folders = sorted(path.name for path in (tmp_path / "runs").iterdir())
+    assert folders == ["song.4-string.balanced", "song.4-string.balanced.2"]
+    written = {path.name for path in (tmp_path / "runs" / folders[0]).iterdir()}
+    assert "song.basstab" in written
+    assert not [name for name in written if name.endswith((".song", ".gp5"))]
+    assert "Wrote 1 notes" in capsys.readouterr().out

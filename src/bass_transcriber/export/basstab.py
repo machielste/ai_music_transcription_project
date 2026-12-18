@@ -12,11 +12,13 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
+import subprocess
 import uuid
 import zipfile
 import zlib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any
 
@@ -49,6 +51,8 @@ CHUNK = 1024 * 1024
 # A quantized last note may end a little after the recording without meaning
 # that the wrong recording was chosen.
 TAIL_TOLERANCE_SECONDS = 0.25
+# Decoding these gives more bits than the recording ever had.
+LOSSY_SUFFIXES = (".mp3", ".ogg", ".m4a")
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +64,7 @@ class BasstabProject:
     artist: str
     album: str
     arrangement: str
+    year: int | None
     duration: float
     audio_entry: str
     source: dict[str, object]
@@ -72,9 +77,10 @@ class Recording:
 
     path: Path
     duration: float
-    title: str
-    artist: str
-    album: str
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    year: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,24 +90,25 @@ class BasstabExport:
     output: Path
     project: BasstabProject
     warnings: tuple[str, ...]
+    dropped_notes: int = 0  # Pitches the draft had already left out.
 
 
 def export_draft(
-    draft: Path, audio: Path, output: Path, *,
+    draft: Path, audio: Path | Recording, output: Path, *,
     title: str | None = None, artist: str | None = None, album: str | None = None,
 ) -> BasstabExport:
     """Package a validated fingering draft with its original recording.
 
     No model runs, and the draft's strings, frets and slots are used as they
     are. Names come from the recording's tags unless given; the draft's title
-    is the fallback.
+    is the fallback. See :func:`prepare_recording` for audio that is not FLAC.
     """
     document = read_fingering_json(draft)
-    recording = read_recording(audio)
+    recording = audio if isinstance(audio, Recording) else read_recording(audio)
     grid = document.rhythm
     result = write_basstab(
         output, score_from_draft(document), recording,
-        title=title or recording.title or document.title,
+        title=title or recording.title or document.title.removesuffix(" - Bass"),
         artist=recording.artist if artist is None else artist,
         album=recording.album if album is None else album,
         source={
@@ -113,11 +120,7 @@ def export_draft(
             "onset_delay_seconds": grid.onset_delay_seconds,
         },
     )
-    if document.dropped_pitches:
-        count = len(document.dropped_pitches)
-        notice = f"the draft had already dropped {count} notes outside the tuning's range"
-        return BasstabExport(result.output, result.project, (*result.warnings, notice))
-    return result
+    return replace(result, dropped_notes=len(document.dropped_pitches))
 
 
 def write_basstab(
@@ -150,6 +153,8 @@ def write_basstab(
         "score_entry": SCORE_ENTRY,
         "source": dict(source),
     }
+    if recording.year is not None:
+        manifest["year"] = recording.year
     output.parent.mkdir(parents=True, exist_ok=True)
     staged = output.with_name(f".{output.name}.{secrets.token_hex(4)}.partial")
     try:
@@ -196,6 +201,7 @@ def read_basstab(path: Path) -> BasstabProject:
                 artist=_text(manifest, "artist", optional=True),
                 album=_text(manifest, "album", optional=True),
                 arrangement=_text(manifest, "arrangement"),
+                year=_year(manifest.get("year")),
                 duration=float(duration),
                 audio_entry=audio_entry,
                 source=source,
@@ -223,9 +229,40 @@ def read_recording(path: Path) -> Recording:
             return Recording(
                 path, decoded / audio.samplerate,
                 audio.title.strip(), audio.artist.strip(), audio.album.strip(),
+                _year(audio.date),
             )
     except soundfile.LibsndfileError as error:
         raise ValueError(f"the FLAC file cannot be decoded: {error}") from error
+
+
+def prepare_recording(source: Path, folder: Path) -> Recording:
+    """The recording as FLAC: the file itself when it is one, else a conversion in ``folder``.
+
+    The pipeline analyses audio that FFmpeg decoded, and FFmpeg decodes it here
+    too, so encoder delay and padding are treated the same and times agree.
+    """
+    with source.open("rb") as file:
+        is_flac = file.read(len(FLAC_MAGIC)) == FLAC_MAGIC
+    if is_flac:
+        try:
+            return read_recording(source)
+        except ValueError:
+            pass  # For example a stream without a length: rewrite it.
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError("FFmpeg must be available on PATH to convert the recording to FLAC")
+    converted = folder / "recording.flac"
+    depth = ["-sample_fmt", "s16"] if source.suffix.lower() in LOSSY_SUFFIXES else []
+    try:
+        subprocess.run(
+            [ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(source.resolve()),
+             "-map", "0:a:0", "-vn", "-c:a", "flac", *depth, str(converted)],
+            check=True, capture_output=True,
+        )
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr.decode(errors="replace").strip()
+        raise RuntimeError(f"the recording could not be converted to FLAC: {detail}") from error
+    return read_recording(converted)
 
 
 def _tail_warnings(score: NativeScore, duration: float) -> tuple[str, ...]:
@@ -294,6 +331,12 @@ def _text(manifest: dict[str, Any], key: str, *, optional: bool = False) -> str:
     if not isinstance(value, str) or not (optional or value.strip()):
         raise ValueError(f"the manifest {key} must be text")
     return value
+
+
+def _year(value: object) -> int | None:
+    """A four-digit year from a tag such as ``1990-05-01``, or None; it is only shown."""
+    text = str(value)[:4] if isinstance(value, (str, int)) else ""
+    return int(text) if text.isdecimal() and 1000 <= int(text) <= 2999 else None
 
 
 def _is_text(value: object) -> bool:
