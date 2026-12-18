@@ -661,3 +661,43 @@ def test_guidance_defaults_and_can_be_changed_from_the_command_line(
     assert not _private_guidance.exists()
     code = review_cli(["guidance", "set", "--text=" + "x" * 5000])
     assert code == 1 and "under 4000" in capsys.readouterr().out
+
+
+def test_overhaul_trial(song: Path) -> None:
+    from bass_transcriber.review.overhaul import prepare, publish
+
+    original = song.read_bytes()
+    video = song.with_suffix(".mp4")
+    video.touch()
+    session = ReviewSession.open(song)
+    session.add_comment(1, 0.1, "check opening")
+    folder = prepare(song, video, "Check the cover")
+    prompt = (folder / "prompt.txt").read_text(encoding="utf-8")
+    assert str(video.resolve()) in prompt and "Check the cover" in prompt
+    assert (folder / "mix.mp3").read_bytes() == AUDIO
+    assert publish(folder) is None
+    score = folder / "score.txt"
+    draft = score.read_text(encoding="utf-8")
+    score.write_text(draft.replace("0:A0/8", "0:E5/4 4:A2/4"), encoding="utf-8")
+    assert publish(folder) == session.version_song(2)
+    assert session.version(2)["parent"] == 1
+    assert all(c["origin"] == "own" for c in session.version(2)["changes"])
+    assert session.comments()[0]["status"] == "pending"
+    updated = read_song_score(session.version_song(2))
+    assert [(n.string, n.fret) for n in updated.notes[:2]] == [(4, 5), (3, 2)]
+    assert song.read_bytes() == original
+    with zipfile.ZipFile(session.version_song(2)) as archive:
+        assert archive.read("audio/abc.snd") == AUDIO
+
+
+def test_overhaul_invalid_draft(song: Path) -> None:
+    from bass_transcriber.review.overhaul import prepare, publish
+
+    folder = prepare(song, None, "")
+    score = folder / "score.txt"
+    draft = score.read_text(encoding="utf-8")
+    for bad in (draft.splitlines()[0], draft.replace("0:A0/8", "0:A0/8 4:A2/4")):
+        score.write_text(bad, encoding="utf-8")
+        with pytest.raises(ValueError):
+            publish(folder)
+    assert ReviewSession.open(song).version_numbers() == [1]

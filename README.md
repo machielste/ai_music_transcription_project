@@ -670,3 +670,30 @@ are sent to Anthropic through Claude Code during a pass. Recordings and stems
 are never uploaded; only the numbers derived from them are. In the player,
 spoken comments go through the browser's speech recognition service. In Chrome
 and Edge that service runs online.
+
+### Whole-song overhaul trial
+
+For a hands-on experiment with an agent in a separate chat, prepare a local
+folder from the original generated project. Both flags are optional.
+
+```powershell
+uv run python -m bass_transcriber.review.overhaul prepare "Song.bass.song" --video "cover.mp4" --prompt "Check the solo."
+```
+
+The printed folder under the review session contains a short prompt, a copy of
+the embedded mix and an editable V1 score with one line per bar. The prompt
+points to the local stem and cover when available. The script runs no model
+and uploads nothing. Give the agent access to the folder and media through
+a client that can read them. A path alone does not attach media to a model.
+Have the agent follow prompt.txt and edit score.txt in place.
+
+```powershell
+uv run python -m bass_transcriber.review.overhaul publish "<printed folder>"
+```
+
+Publish once per completed trial. This validates the entire score and writes
+the next local playable version from V1, keeping pending comments untouched.
+An unchanged score creates no version. The agent controls fingering directly.
+The original tuning and bar timing stay fixed. Changes are marked as the
+agent's own. Notes are matched by onset and string, so moving a note to another
+string or time appears as a removal and an addition.
