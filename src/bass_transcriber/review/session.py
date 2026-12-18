@@ -1,4 +1,8 @@
-"""A review session stored beside a generated ToneLib project.
+"""A review session stored beside a generated project.
+
+:class:`Session` holds what every session shares. :class:`ReviewSession` reviews
+ToneLib projects and :mod:`bass_transcriber.review.native_session` native ones.
+Use :func:`open_session` and :func:`load_session` to get the right kind.
 
 Layout of ``<song>.review/`` next to ``<song>.song``::
 
@@ -11,6 +15,8 @@ Layout of ``<song>.review/`` next to ``<song>.song``::
     job.json                the current or last AI pass (lock and progress)
 
 Each file has one writer, so adding comments while an AI pass runs is safe.
+Starting a pass and publishing a version take ``session.lock``, which the
+operating system releases when a process ends, however it ends.
 The original project and run folder are never modified.
 """
 
@@ -21,19 +27,27 @@ import json
 import os
 import re
 import secrets
+import sys
 import time
+import xml.etree.ElementTree as ET
+import zipfile
+from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 from bass_transcriber.review.edits import NoteChange, RevisionResult, edit_as_dict
 from bass_transcriber.review.score import (
+    ReviewScore,
     ScoreNote,
     SongScore,
     pitch_name,
     read_song_score,
     validate_score,
+    write_song_score,
 )
 from bass_transcriber.tab.fingering import FINGERING_PROFILES
 
@@ -42,6 +56,8 @@ SESSION_SUFFIX = ".review"
 SCHEMA = 1
 MAX_COMMENT_CHARS = 2000
 HEARTBEAT_STALE_SECONDS = 90
+LOCK_SECONDS = 20.0
+NATIVE_SUFFIX = ".basstab"
 _PROFILE_IN_FOLDER = re.compile(r"\.[45]-string\.(balanced|avoid_open|combined)(?:\.\d+)?$")
 
 
@@ -70,6 +86,46 @@ def write_json(path: Path, document: object, *, exclusive: bool = False) -> None
         temporary.unlink(missing_ok=True)
 
 
+@contextmanager
+def exclusive(path: Path) -> Iterator[None]:
+    """Hold a lock file against other processes for a short critical section."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as file:
+        deadline = time.monotonic() + LOCK_SECONDS
+        while True:
+            try:
+                _lock(file.fileno())
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise ValueError("this song is busy; try again in a moment") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock(file.fileno())
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _lock(handle: int) -> None:
+        os.lseek(handle, 0, os.SEEK_SET)
+        msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+
+    def _unlock(handle: int) -> None:
+        os.lseek(handle, 0, os.SEEK_SET)
+        msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _lock(handle: int) -> None:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(handle: int) -> None:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def read_json(path: Path) -> Document:
     return cast(Document, json.loads(path.read_text(encoding="utf-8")))
 
@@ -85,50 +141,66 @@ def file_sha256(path: Path) -> str:
 def session_dir_for(song: Path) -> Path:
     """The session folder for an original project or one of its review versions."""
     song = song.resolve()
+    if song.suffix.lower() == NATIVE_SUFFIX:
+        # With the extension, so that Stay.basstab and Stay.song can both be reviewed.
+        return song.with_name(song.name + SESSION_SUFFIX)
     if song.parent.name.endswith(SESSION_SUFFIX) and (song.parent / "session.json").is_file():
         return song.parent
     return song.with_name(song.stem + SESSION_SUFFIX)
 
 
+def open_session(song: Path, *, create: bool = True) -> Session:
+    """The review session of a project, in the class for its format."""
+    from bass_transcriber.review.native_session import NativeSession
+
+    if song.suffix.lower() == NATIVE_SUFFIX:
+        return NativeSession.open(song, create=create)
+    return ReviewSession.open(song, create=create)
+
+
+def load_session(root: Path) -> Session:
+    """An existing session from its folder."""
+    from bass_transcriber.review.native_session import NativeSession
+
+    if root.resolve().name.endswith(NATIVE_SUFFIX + SESSION_SUFFIX):
+        return NativeSession.load(root)
+    return ReviewSession.load(root)
+
+
 @dataclass
-class ReviewSession:
+class Session(ABC):
+    """Versions, comments and the running pass of one project."""
+
     root: Path
     meta: Document
-
-    # Opening
-
-    @classmethod
-    def open(cls, song: Path, *, create: bool = True) -> ReviewSession:
-        root = session_dir_for(song)
-        manifest = root / "session.json"
-        if manifest.is_file():
-            return cls(root, read_json(manifest))
-        if not create:
-            raise FileNotFoundError(f"no review session for {song}")
-        original = song.resolve()
-        score = read_song_score(original)  # Rejects unsupported projects early.
-        validate_score(score)
-        meta = _new_meta(original, score)
-        root.mkdir(exist_ok=True)
-        session = cls(root, meta)
-        try:
-            write_json(manifest, meta, exclusive=True)
-        except FileExistsError:
-            return cls(root, read_json(manifest))  # Another process created it first.
-        write_json(root / "v1.json", {
-            "schema": SCHEMA, "number": 1, "parent": None, "created": now(),
-            "song": meta["song"], "comments": [], "summary": "Original transcription",
-            "notes": _encode_notes(score.notes),
-        }, exclusive=True)
-        return session
+    format: ClassVar[str]
 
     @staticmethod
     def exists_for(song: Path) -> bool:
         return (session_dir_for(song) / "session.json").is_file()
 
-    @classmethod
-    def load(cls, root: Path) -> ReviewSession:
-        return cls(root.resolve(), read_json(root / "session.json"))
+    # What depends on the project's format
+
+    @abstractmethod
+    def version_song(self, number: int) -> Path:
+        """The project file that plays a version, or that its snapshot belongs to."""
+
+    @abstractmethod
+    def version_score(self, number: int) -> ReviewScore: ...
+
+    @abstractmethod
+    def _store_score(self, number: int, score: ReviewScore) -> Document:
+        """Write what plays a version, and return the fields that record its notes."""
+
+    @abstractmethod
+    def backing(self) -> tuple[Path, str]:
+        """The archive and entry that hold the original recording."""
+
+    def _status_details(self, number: int, version: Document) -> Document:
+        """More about a version, depending on the project's format."""
+        return {}
+
+    # The original project and what its run left beside it
 
     @property
     def original(self) -> Path:
@@ -170,14 +242,6 @@ class ReviewSession:
             raise ValueError(f"version {number} does not exist")
         return read_json(path)
 
-    def version_song(self, number: int) -> Path:
-        return self.root / str(self.version(number)["song"]) if number > 1 else self.original
-
-    def version_score(self, number: int) -> SongScore:
-        base = read_song_score(self.original)
-        notes = _decode_notes(self.version(number)["notes"], base)
-        return SongScore(base.title, base.strings, base.bar_tempos, notes)
-
     def write_version(
         self,
         parent: int,
@@ -189,26 +253,38 @@ class ReviewSession:
         job: str | None,
         own_fixes: list[Document] | None = None,
         guidance: str | None = None,
+        details: Document | None = None,
     ) -> Document:
-        """Write the next version's project and record. Caller holds the job lock."""
-        from bass_transcriber.review.score import write_song_score
+        """Publish the next version. The same job never publishes twice.
 
-        number = max(self.version_numbers()) + 1
-        song_name = f"{self.original.stem}.v{number}.song"
-        write_song_score(self.original, result.score, self.root / song_name)
-        document = {
-            "schema": SCHEMA, "number": number, "parent": parent, "created": now(),
-            "song": song_name, "job": job, "comments": comments, "summary": summary,
-            "replies": replies, "own_fixes": own_fixes or [], "guidance": guidance,
-            "edits": [
-                {**edit_as_dict(o.edit), "applied": o.applied, "result": o.message}
-                for o in result.outcomes
-            ],
-            "changes": [_describe_change(result.score, change) for change in result.changes],
-            "notes": _encode_notes(result.score.notes),
-        }
-        write_json(self.root / f"v{number}.json", document, exclusive=True)
-        return document
+        ``details`` adds what a particular kind of pass records, such as its
+        mode, model and report.
+        """
+        with exclusive(self.root / "session.lock"):
+            if job is not None:
+                for number in self.version_numbers()[1:]:
+                    if (done := self.version(number)).get("job") == job:
+                        return done
+                current = self.job()
+                if current is not None and current.get("id") != job:
+                    raise ValueError("another pass took over this song; nothing was saved")
+            if self.original_changed():
+                raise ValueError("the original project changed; nothing was saved")
+            number = max(self.version_numbers()) + 1
+            document = {
+                "schema": SCHEMA, "number": number, "parent": parent, "created": now(),
+                "job": job, "comments": comments, "summary": summary,
+                "replies": replies, "own_fixes": own_fixes or [], "guidance": guidance,
+                **(details or {}),
+                "edits": [
+                    {**edit_as_dict(o.edit), "applied": o.applied, "result": o.message}
+                    for o in result.outcomes
+                ],
+                "changes": [_describe_change(result.score, change) for change in result.changes],
+                **self._store_score(number, result.score),
+            }
+            write_json(self.root / f"v{number}.json", document, exclusive=True)
+            return document
 
     # Comments
 
@@ -239,10 +315,9 @@ class ReviewSession:
         score = self.version_score(version)
         if not 0 <= seconds <= score.duration_seconds + 5:
             raise ValueError("the comment time lies outside the song")
-        slot = int(score.slot_at(seconds))
         comment = {
             "id": new_id("c"), "created": now(), "version": version,
-            "time": round(seconds, 3), "position": score.position(min(slot, score.total_slots - 1)),
+            "time": round(seconds, 3), "position": score.describe_time(seconds),
             "text": text,
         }
         write_json(self.root / "comments" / f"{comment['id']}.json", comment, exclusive=True)
@@ -273,21 +348,41 @@ class ReviewSession:
             job["message"] = "The AI pass stopped unexpectedly."
         return job
 
-    def begin_job(self, base_version: int, comments: list[str]) -> Document:
-        current = self.job()
-        if current is not None and current.get("state") == "running":
-            raise ValueError("an AI pass is already running for this song")
-        job = {
-            "id": new_id("job"), "state": "running", "message": "Starting",
-            "base_version": base_version, "comments": comments, "started": now(),
-            "heartbeat": time.time(), "pid": os.getpid(),
-        }
-        write_json(self.root / "job.json", job)
-        return job
+    def begin_job(self, base_version: int, comments: list[str], mode: str = "review") -> Document:
+        with exclusive(self.root / "session.lock"):
+            current = self.job()
+            if current is not None and current.get("state") == "running":
+                raise ValueError("an AI pass is already running for this song")
+            job = {
+                "id": new_id("job"), "state": "running", "message": "Starting", "mode": mode,
+                "base_version": base_version, "comments": comments, "started": now(),
+                "heartbeat": time.time(), "pid": os.getpid(),
+            }
+            write_json(self.root / "job.json", job)
+            return job
 
     def update_job(self, job: Document, **changes: object) -> None:
         job.update(changes, heartbeat=time.time())
-        write_json(self.root / "job.json", job)
+        path = self.root / "job.json"
+        # A pass that was given up as dead must not speak for the one after it.
+        if not path.is_file() or read_json(path).get("id") == job["id"]:
+            write_json(path, job)
+
+    def cancel_job(self) -> bool:
+        """Ask the running pass to stop. It stops within a second or so."""
+        job = self.job()
+        if job is None or job.get("state") != "running":
+            return False
+        marker = self._cancel_marker(job)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        return True
+
+    def cancel_requested(self, job: Document) -> bool:
+        return self._cancel_marker(job).exists()
+
+    def _cancel_marker(self, job: Document) -> Path:
+        return self.root / "jobs" / str(job["id"]) / "cancel"
 
     # Summary for the player
 
@@ -300,6 +395,7 @@ class ReviewSession:
                 "parent": version.get("parent"),
                 "created": version.get("created"),
                 "song": str(self.version_song(number)),
+                **self._status_details(number, version),
                 "summary": version.get("summary", ""),
                 "comments": version.get("comments", []),
                 "replies": version.get("replies", []),
@@ -308,6 +404,7 @@ class ReviewSession:
                 "edits_failed": sum(not e.get("applied") for e in version.get("edits", [])),
             })
         return {
+            "format": self.format,
             "session": str(self.root),
             "original": str(self.original),
             "original_changed": self.original_changed(),
@@ -318,6 +415,68 @@ class ReviewSession:
             "comments": self.comments(),
             "job": self.job(),
         }
+
+
+class ReviewSession(Session):
+    """A generated ToneLib project; every version is a playable ``.song`` of its own."""
+
+    format = "tonelib"
+
+    @classmethod
+    def open(cls, song: Path, *, create: bool = True) -> ReviewSession:
+        root = session_dir_for(song)
+        manifest = root / "session.json"
+        if manifest.is_file():
+            return cls(root, read_json(manifest))
+        if not create:
+            raise FileNotFoundError(f"no review session for {song}")
+        original = song.resolve()
+        score = read_song_score(original)  # Rejects unsupported projects early.
+        validate_score(score)
+        meta = _new_meta(original, score)
+        root.mkdir(exist_ok=True)
+        session = cls(root, meta)
+        try:
+            write_json(manifest, meta, exclusive=True)
+        except FileExistsError:
+            return cls(root, read_json(manifest))  # Another process created it first.
+        write_json(root / "v1.json", {
+            "schema": SCHEMA, "number": 1, "parent": None, "created": now(),
+            "song": meta["song"], "comments": [], "summary": "Original transcription",
+            "notes": _encode_notes(score.notes),
+        }, exclusive=True)
+        return session
+
+    @classmethod
+    def load(cls, root: Path) -> ReviewSession:
+        return cls(root.resolve(), read_json(root / "session.json"))
+
+    def version_song(self, number: int) -> Path:
+        return self.root / str(self.version(number)["song"]) if number > 1 else self.original
+
+    def version_score(self, number: int) -> SongScore:
+        base = read_song_score(self.original)
+        notes = _decode_notes(self.version(number)["notes"], base)
+        return SongScore(base.title, base.strings, base.bar_tempos, notes)
+
+    def _store_score(self, number: int, score: ReviewScore) -> Document:
+        assert isinstance(score, SongScore)
+        song_name = f"{self.original.stem}.v{number}.song"
+        write_song_score(self.original, score, self.root / song_name)
+        return {"song": song_name, "notes": _encode_notes(score.notes)}
+
+    def backing(self) -> tuple[Path, str]:
+        return self.original, backing_entry(self.original)
+
+
+def backing_entry(song: Path) -> str:
+    """The archive entry with a ToneLib project's embedded recording."""
+    with zipfile.ZipFile(song) as archive:
+        root = ET.fromstring(archive.read("the_song.dat").rstrip(b"\0"))
+    entry = root.findtext("Backing_track1/audio/data_file")
+    if not entry:
+        raise ValueError("the project has no embedded backing audio")
+    return entry
 
 
 def _new_meta(original: Path, score: SongScore) -> Document:
@@ -387,7 +546,7 @@ def _decode_notes(rows: list[list[Any]], base: SongScore) -> tuple[ScoreNote, ..
     return notes
 
 
-def _describe_change(score: SongScore, change: NoteChange) -> Document:
+def _describe_change(score: ReviewScore, change: NoteChange) -> Document:
     """A change as the player shows it: song time, lane (0 = lowest string) and fret."""
     document: Document = {"kind": change.kind, "origin": change.origin}
     if change.automatic:
@@ -397,11 +556,15 @@ def _describe_change(score: SongScore, change: NoteChange) -> Document:
             continue
         document[key] = {
             "id": note.id,
-            "time": round(score.seconds_at(note.start_slot), 6),
-            "end": round(score.seconds_at(note.end_slot), 6),
+            "time": round(score.seconds_at(note.start), 6),
+            "end": round(score.seconds_at(note.end), 6),
             "lane": score.lane(note.string),
             "string": note.string,
             "fret": note.fret,
             "pitch": pitch_name(note.pitch),
+            **({"techniques": list(note.techniques)} if note.techniques else {}),
+            **({} if note.slide_to is None else {"slide_to": note.slide_to}),
+            **({} if note.slide_unpitched_to is None
+               else {"slide_unpitched_to": note.slide_unpitched_to}),
         }
     return document

@@ -11,6 +11,13 @@ placement, own or requested, is kept: automatic re-fingering never moves it in
 this or a later round, though any later edit may. Giving a note's current
 string and fret keeps it where it is. Own fixes may not touch a note whose
 placement the player asked for.
+
+The same rules serve ToneLib scores on a slot grid and native scores in seconds;
+the score itself knows its unit (:class:`~bass_transcriber.review.score.ReviewScore`).
+Only native scores have techniques and slides. In a native edit an absent field
+keeps what the note has, an empty ``techniques`` list clears them and
+``clear_slide`` removes a slide. Techniques and slides the player asked for pin
+the note as well.
 """
 
 from __future__ import annotations
@@ -20,13 +27,8 @@ from dataclasses import asdict, dataclass, replace
 from itertools import groupby, product
 from typing import Literal, cast
 
-from bass_transcriber.review.score import (
-    SLOTS_PER_BAR,
-    ScoreNote,
-    SongScore,
-    pitch_name,
-    validate_score,
-)
+from bass_transcriber.native_score import TECHNIQUES
+from bass_transcriber.review.score import ReviewScore, ScoreNote, pitch_name
 from bass_transcriber.tab.fingering import (
     FINGERING_PROFILES,
     FingeringCandidate,
@@ -43,13 +45,15 @@ from bass_transcriber.tab.timeline import (
 )
 
 EditOp = Literal["add", "delete", "change"]
-ChangeKind = Literal["added", "removed", "changed", "refingered"]
+ChangeKind = Literal["added", "removed", "changed", "refingered", "technique"]
 Origin = Literal["requested", "own"]
 _ORIGINS = ("requested", "own")
-_FIELDS = ("pitch", "string", "fret", "start_slot", "end_slot")
+_COMMON_FIELDS = {"op", "note", "comment", "reason", "origin", "pitch", "string", "fret"}
+_SLOT_FIELDS = {"start_slot", "end_slot"}
+_NATIVE_FIELDS = {"start", "end", "techniques", "slide_to", "slide_unpitched_to", "clear_slide"}
+_WHOLE_NUMBERS = ("pitch", "string", "fret", "start_slot", "end_slot",
+                  "slide_to", "slide_unpitched_to")
 MAX_FRET = 24
-# Notes this close to an edit may be re-fingered; everything else keeps its place.
-REFINGER_MARGIN_SLOTS = SLOTS_PER_BAR
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +68,19 @@ class Edit:
     comment: str | None = None
     reason: str = ""
     origin: Origin = "requested"
+    # Native scores only. Times are seconds or musical positions such as "b12:2.5".
+    start: float | str | None = None
+    end: float | str | None = None
+    techniques: tuple[str, ...] | None = None
+    slide_to: int | None = None
+    slide_unpitched_to: int | None = None
+    clear_slide: bool = False
+
+    @property
+    def shapes_note(self) -> bool:
+        """Whether the edit says something about techniques or slides."""
+        return (self.techniques is not None or self.clear_slide
+                or self.slide_to is not None or self.slide_unpitched_to is not None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +102,7 @@ class NoteChange:
 
 @dataclass(frozen=True, slots=True)
 class RevisionResult:
-    score: SongScore
+    score: ReviewScore
     outcomes: tuple[EditOutcome, ...]
     changes: tuple[NoteChange, ...]
 
@@ -94,9 +111,11 @@ class RevisionResult:
         return sum(outcome.applied for outcome in self.outcomes)
 
 
-def parse_edits(payload: object, string_numbers: Mapping[str, int] | None = None) -> list[Edit]:
+def parse_edits(payload: object, string_numbers: Mapping[str, int] | None = None,
+                *, native: bool = False) -> list[Edit]:
     """Strictly read edits from decoded JSON. Unknown fields are rejected.
 
+    Native scores take times and techniques, ToneLib scores take slots.
     ``string`` may be a Guitar Pro number or, given ``string_numbers``, a string
     letter such as ``"A"``; letters are stored as numbers.
     """
@@ -106,14 +125,14 @@ def parse_edits(payload: object, string_numbers: Mapping[str, int] | None = None
     for index, item in enumerate(payload, start=1):
         if not isinstance(item, dict):
             raise ValueError(f"edit {index} must be an object")
-        extra = set(item) - {"op", "note", "comment", "reason", "origin", *_FIELDS}
+        extra = set(item) - _COMMON_FIELDS - (_NATIVE_FIELDS if native else _SLOT_FIELDS)
         if extra:
             raise ValueError(f"edit {index} has unknown fields: {', '.join(sorted(extra))}")
         op = item.get("op")
         if op not in ("add", "delete", "change"):
             raise ValueError(f"edit {index} op must be add, delete or change")
         values: dict[str, int | None] = {}
-        for key in _FIELDS:
+        for key in _WHOLE_NUMBERS:
             value = item.get(key)
             if key == "string" and isinstance(value, str):
                 value = _string_number(value, string_numbers or {}, index)
@@ -133,14 +152,42 @@ def parse_edits(payload: object, string_numbers: Mapping[str, int] | None = None
         if origin not in _ORIGINS:
             raise ValueError(f"edit {index} origin must be requested or own")
         edits.append(Edit(cast(EditOp, op), note=note, comment=comment, reason=reason[:500],
-                          origin=cast(Origin, origin), **values))
+                          origin=cast(Origin, origin), start=_time(item, "start", index),
+                          end=_time(item, "end", index), techniques=_techniques(item, index),
+                          clear_slide=_flag(item, "clear_slide", index), **values))
     return edits
+
+
+def _time(item: Mapping[str, object], key: str, index: int) -> float | str | None:
+    value = item.get(key)
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"edit {index} {key} must be seconds or a position")
+    return float(value)
+
+
+def _techniques(item: Mapping[str, object], index: int) -> tuple[str, ...] | None:
+    value = item.get("techniques")
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(name not in TECHNIQUES for name in value):
+        raise ValueError(f"edit {index} techniques must be a list from: {', '.join(TECHNIQUES)}")
+    return tuple(name for name in TECHNIQUES if name in value)
+
+
+def _flag(item: Mapping[str, object], key: str, index: int) -> bool:
+    value = item.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"edit {index} {key} must be true or false")
+    return bool(value)
 
 
 def _string_number(value: str, numbers: Mapping[str, int], index: int) -> int:
     name = value.strip().upper().removesuffix(" STRING")
-    if name in numbers:
-        return numbers[name]
+    for known, number in numbers.items():
+        if known.upper() == name:
+            return number
     if name.isdigit():
         return int(name)
     letters = ", ".join(numbers) or "none on this bass"
@@ -149,11 +196,12 @@ def _string_number(value: str, numbers: Mapping[str, int], index: int) -> int:
 
 
 def edit_as_dict(edit: Edit) -> dict[str, object]:
-    return {key: value for key, value in asdict(edit).items() if value not in (None, "")}
+    return {key: value for key, value in asdict(edit).items()
+            if value is not None and value is not False and value != ""}
 
 
 def apply_edits(
-    score: SongScore,
+    score: ReviewScore,
     edits: Sequence[Edit],
     *,
     profile: str | None,
@@ -163,10 +211,11 @@ def apply_edits(
     notes: dict[str, ScoreNote] = {note.id: note for note in score.notes}
     open_pitches = dict(score.strings)
     outcomes: list[EditOutcome] = []
-    touched: list[tuple[int, int, Origin]] = []
+    touched: list[tuple[float, float, Origin]] = []
     edited: dict[str, Origin] = {}
     needs_placement: set[str] = set()
     placed_by: dict[int, tuple[str, Edit]] = {}  # Edits that set a placement, to verify.
+    chosen_ends: set[str] = set()
     added = 0
 
     for index, edit in enumerate(edits, start=1):
@@ -177,21 +226,23 @@ def apply_edits(
                 _check_own_fix(edit, target)
                 del notes[target.id]
                 edited[target.id] = edit.origin
-                touched.append((target.start_slot, target.end_slot, edit.origin))
+                touched.append((target.start, target.end, edit.origin))
                 message = f"deleted {_label(score, target)}"
             elif edit.op == "add":
                 if edit.note is not None:
                     raise ValueError("add creates a new note; leave note empty")
-                start, end = _timing(score, edit.start_slot, edit.end_slot)
+                start, end = score.edit_timing(*_times(edit), None)
                 pitch, placement = _pitch_and_placement(open_pitches, edit.pitch,
                                                         edit.string, edit.fret)
                 added += 1
                 note_id = f"{new_id_prefix}{added}"
                 string, fret = placement or _lowest_fret(pitch, score.strings)
-                new_note = ScoreNote(note_id, pitch, start, end, string, fret,
-                                     pinned=placement is not None and requested,
-                                     kept=placement is not None)
-                _check_duplicate(notes.values(), new_note)
+                new_note = _shaped(edit, ScoreNote(
+                    note_id, pitch, start, end, string, fret,
+                    pinned=requested and (placement is not None or edit.shapes_note),
+                    kept=placement is not None,
+                ))
+                _check_duplicate(score, notes.values(), new_note)
                 if placement is not None:
                     _check_chord_string(score, notes.values(), new_note)
                 notes[note_id] = new_note
@@ -203,11 +254,7 @@ def apply_edits(
             else:
                 target = _existing(notes, edit)
                 _check_own_fix(edit, target)
-                start, end = _timing(
-                    score,
-                    target.start_slot if edit.start_slot is None else edit.start_slot,
-                    target.end_slot if edit.end_slot is None else edit.end_slot,
-                )
+                start, end = score.edit_timing(*_times(edit), target)
                 pitch = target.pitch if edit.pitch is None else edit.pitch
                 string_value = edit.string
                 fret_value = edit.fret
@@ -227,19 +274,24 @@ def apply_edits(
                     needs_placement.add(target.id)
                 else:
                     (string, fret), pinned, kept = placement, requested or target.pinned, True
-                updated = ScoreNote(target.id, pitch, start, end, string, fret, pinned, kept)
-                if updated == target and placement is None:
+                updated = _shaped(edit, _with_slide(edit, target, replace(
+                    target, pitch=pitch, start=start, end=end, string=string, fret=fret,
+                    pinned=pinned or (requested and edit.shapes_note), kept=kept,
+                )))
+                if updated == target and placement is None and not edit.shapes_note:
                     raise ValueError("the change leaves the note as it was")
                 others = [n for n in notes.values() if n.id != target.id]
-                _check_duplicate(others, updated)
+                _check_duplicate(score, others, updated)
                 if placement is not None:
                     _check_chord_string(score, others, updated)
                 notes[target.id] = updated
                 edited[target.id] = edit.origin
                 unchanged = replace(updated, pinned=target.pinned, kept=target.kept) == target
-                if not unchanged:  # Keeping a note in place re-fingers nothing around it.
+                # Keeping a note in place, or only marking how it is played,
+                # re-fingers nothing around it.
+                if not unchanged and _where(updated) != _where(target):
                     touched.extend((
-                        (target.start_slot, target.end_slot, edit.origin),
+                        (target.start, target.end, edit.origin),
                         (start, end, edit.origin),
                     ))
                 if unchanged:
@@ -248,13 +300,16 @@ def apply_edits(
                 else:
                     message = f"changed {_label(score, target)} to {_label(score, updated)}"
             outcomes.append(EditOutcome(index, edit, True, message))
+            if edit.end is not None and edit.op != "delete":
+                chosen_ends.add(note_id if edit.op == "add" else target.id)
             if edit.string is not None and edit.op != "delete":
                 placed_by[index] = (note_id if edit.op == "add" else target.id, edit)
         except ValueError as error:
             outcomes.append(EditOutcome(index, edit, False, str(error)))
 
-    revised = _refinger(score, list(notes.values()), touched, needs_placement, profile)
-    validate_score(revised)
+    revised = _refinger(score, list(notes.values()), touched, needs_placement, edited,
+                        chosen_ends, profile)
+    revised.check_revision(score)
     final = {note.id: note for note in revised.notes}
     for index, (note_id, edit) in placed_by.items():
         note = final.get(note_id)
@@ -286,15 +341,51 @@ def _existing(notes: Mapping[str, ScoreNote], edit: Edit) -> ScoreNote:
         raise ValueError(f"note {edit.note} does not exist in this version") from None
 
 
-def _timing(score: SongScore, start: int | None, end: int | None) -> tuple[int, int]:
-    if start is None or end is None:
-        raise ValueError("start_slot and end_slot are required")
-    if not 0 <= start < end <= score.total_slots:
-        raise ValueError(
-            f"timing {start}-{end} must satisfy 0 <= start_slot < end_slot <= "
-            f"{score.total_slots}"
-        )
-    return start, end
+def _times(edit: Edit) -> tuple[object, object]:
+    """An edit's times, whichever unit it was written in."""
+    return (edit.start_slot if edit.start is None else edit.start,
+            edit.end_slot if edit.end is None else edit.end)
+
+
+def _where(note: ScoreNote) -> tuple[object, ...]:
+    """What the neighbours of a note can notice: where and when it is played."""
+    return note.pitch, note.start, note.end, note.string, note.fret
+
+
+def _with_slide(edit: Edit, before: ScoreNote, note: ScoreNote) -> ScoreNote:
+    """Keep a slide's size when its note moves to another fret."""
+    shift = note.fret - before.fret
+    chosen = edit.clear_slide or edit.slide_to is not None or edit.slide_unpitched_to is not None
+    if not shift or chosen or note.slide_target is None:
+        return note
+    pitched, unpitched = (None if value is None else value + shift
+                          for value in (note.slide_to, note.slide_unpitched_to))
+    if any(value is not None and not 0 <= value <= MAX_FRET for value in (pitched, unpitched)):
+        raise ValueError("the note's slide would leave the neck there; give a new slide target "
+                         "or clear_slide")
+    return replace(note, slide_to=pitched, slide_unpitched_to=unpitched)
+
+
+def _shaped(edit: Edit, note: ScoreNote) -> ScoreNote:
+    """Apply an edit's techniques and slide to a note that already has its place and time."""
+    if edit.techniques is not None:
+        if {"slap", "pop"} <= set(edit.techniques):
+            raise ValueError("a note is slapped or popped, not both")
+        note = replace(note, techniques=edit.techniques)
+    if edit.slide_to is not None and edit.slide_unpitched_to is not None:
+        raise ValueError("give slide_to or slide_unpitched_to, not both")
+    target = edit.slide_unpitched_to if edit.slide_to is None else edit.slide_to
+    if edit.clear_slide:
+        if target is not None:
+            raise ValueError("clear_slide cannot come with a new slide")
+        return replace(note, slide_to=None, slide_unpitched_to=None)
+    if target is None:
+        return note
+    if not 0 <= target <= MAX_FRET:
+        raise ValueError(f"slide target {target} is outside 0-{MAX_FRET}")
+    if target == note.fret:
+        raise ValueError(f"the note already starts on fret {target}; slide to another fret")
+    return replace(note, slide_to=edit.slide_to, slide_unpitched_to=edit.slide_unpitched_to)
 
 
 def _pitch_and_placement(
@@ -331,10 +422,10 @@ def _lowest_fret(pitch: int, strings: Sequence[tuple[int, int]]) -> tuple[int, i
     return best.string, best.fret
 
 
-def _check_chord_string(score: SongScore, others: Iterable[ScoreNote], note: ScoreNote) -> None:
+def _check_chord_string(score: ReviewScore, others: Iterable[ScoreNote], note: ScoreNote) -> None:
     """A placement may not take a string from a chord partner that must stay put."""
     for other in others:
-        if other.start_slot == note.start_slot and other.string == note.string and (
+        if score.same_attack(other, note) and other.string == note.string and (
             other.pinned or other.kept
         ):
             raise ValueError(
@@ -343,73 +434,91 @@ def _check_chord_string(score: SongScore, others: Iterable[ScoreNote], note: Sco
             )
 
 
-def _check_duplicate(existing: Iterable[ScoreNote], note: ScoreNote) -> None:
+def _check_duplicate(score: ReviewScore, existing: Iterable[ScoreNote], note: ScoreNote) -> None:
     for other in existing:
-        if other.pitch == note.pitch and other.start_slot == note.start_slot:
-            raise ValueError(f"{pitch_name(note.pitch)} already starts at slot {note.start_slot}")
+        if other.pitch == note.pitch and score.same_attack(other, note):
+            raise ValueError(f"{pitch_name(note.pitch)} already starts at "
+                             f"{score.position(note.start)}")
 
 
-def _label(score: SongScore, note: ScoreNote) -> str:
+def _label(score: ReviewScore, note: ScoreNote) -> str:
     return (
-        f"{pitch_name(note.pitch)} ({score.string_name(note.string)} string fret {note.fret}) "
-        f"at {score.position(note.start_slot)}"
+        f"{pitch_name(note.pitch)} ({score.string_name(note.string)} string fret {note.fret}"
+        f"{describe_shape(note)}) at {score.position(note.start)}"
     )
 
 
+def describe_shape(note: ScoreNote) -> str:
+    """Techniques and slide in words, such as ``, slap, ghost, slide to 9``."""
+    parts = list(note.techniques)
+    if note.slide_to is not None:
+        parts.append(f"slide to {note.slide_to}")
+    if note.slide_unpitched_to is not None:
+        parts.append(f"unpitched slide towards {note.slide_unpitched_to}")
+    return "".join(f", {part}" for part in parts)
+
+
 def _refinger(
-    score: SongScore,
+    score: ReviewScore,
     notes: list[ScoreNote],
-    touched: Sequence[tuple[int, int, Origin]],
+    touched: Sequence[tuple[float, float, Origin]],
     needs_placement: set[str],
+    edited: Mapping[str, Origin],
+    chosen_ends: set[str],
     profile: str | None,
-) -> SongScore:
+) -> ReviewScore:
     """Trim sustains through new attacks and re-finger the edited neighbourhood."""
-    notes.sort(key=lambda n: (n.start_slot, n.pitch, n.string))
-    windows = [
-        (start - REFINGER_MARGIN_SLOTS, end + REFINGER_MARGIN_SLOTS) for start, end, _ in touched
-    ]
+    notes.sort(key=lambda n: (n.start, n.pitch, n.string))
+    margin = score.refinger_margin
+    windows = [(start - margin, end + margin) for start, end, _ in touched]
 
     def in_window(note: ScoreNote) -> bool:
-        return any(note.start_slot < high and note.end_slot > low for low, high in windows)
+        return any(note.start < high and note.end > low for low, high in windows)
 
-    # A new attack ends the previous notes, as in generated scores; chords stay.
-    onsets = sorted({n.start_slot for n in notes})
-    following = dict(zip(onsets, onsets[1:], strict=False))
-    trimmed: list[ScoreNote] = []
-    for note in notes:
-        next_onset = following.get(note.start_slot)
-        if next_onset is not None and note.end_slot > next_onset and in_window(note):
-            note = replace(note, end_slot=next_onset)
-        trimmed.append(note)
-    notes = trimmed
-
+    notes = score.settle(notes, edited, in_window, chosen_ends)
     free = {
         index for index, note in enumerate(notes)
         if not note.pinned and not note.kept
-        and (note.id in needs_placement or in_window(note))
+        and (note.id in needs_placement or (in_window(note) and score.may_refinger(note)))
     }
     if not free:
-        return replace(score, notes=tuple(notes))
+        return score.with_notes(notes)
 
     groups = [
         [index for index, _ in group]
-        for _, group in groupby(enumerate(notes), key=lambda item: item[1].start_slot)
+        for _, group in groupby(enumerate(notes), key=lambda item: item[1].start)
     ]
-    backbone = [min(group, key=lambda index: (notes[index].pitch, index)) for group in groups]
+    # The lowest sounding note of each attack leads the hand. A muted note's
+    # fret only says where the hand already is, so it never pulls it away.
+    backbone = [
+        min(sounding, key=lambda index: (notes[index].pitch, index)) for group in groups
+        if (sounding := [i for i in group if i in free or (
+            "ghost" not in notes[i].techniques and notes[i].fret <= MAX_FRET)])
+    ]
     placements: dict[int, tuple[int, int]] = {}
     if profile is None:
         for index in free:
             placements[index] = _lowest_fret(notes[index].pitch, score.strings)
     else:
-        events = [
-            FingeringEvent(notes[i].pitch, notes[i].start_slot, notes[i].end_slot)
-            for i in backbone
-        ]
-        fixed = {
-            position: FingeringCandidate(notes[i].string, notes[i].fret)
-            for position, i in enumerate(backbone)
-            if i not in free
-        }
+        events: list[FingeringEvent] = []
+        positions: list[int] = []  # Each backbone note's place among the events.
+        fixed: dict[int, FingeringCandidate] = {}
+        for i in backbone:
+            note = notes[i]
+            start, end = score.fingering_slots(note)
+            if events:  # Very quick notes can share a slot; the search needs an order.
+                start = max(start, events[-1].start_slot + 1)
+            end = max(end, start + 1)
+            positions.append(len(events))
+            if i not in free:
+                fixed[len(events)] = FingeringCandidate(note.string, note.fret)
+            events.append(FingeringEvent(note.pitch, start, end))
+            landing = note.slide_target
+            if landing is not None and landing <= MAX_FRET and end > start + 1:
+                # A slide leaves the hand where it ends, not where it began.
+                fixed[len(events)] = FingeringCandidate(note.string, landing)
+                events.append(FingeringEvent(score.open_pitch(note.string) + landing,
+                                             end - 1, end))
         chosen = optimize_fingering(
             events,
             profile,
@@ -417,7 +526,7 @@ def _refinger(
             seconds_per_slot=score.mean_seconds_per_slot,
             fixed=fixed,
         )
-        for position, i in enumerate(backbone):
+        for position, i in zip(positions, backbone, strict=True):
             if i in free:
                 placements[i] = (chosen[position].string, chosen[position].fret)
         for index in free - set(backbone):
@@ -441,7 +550,9 @@ def _refinger(
             [notes[i] for i in group], [i in free for i in group], score.strings, chord_profile,
         ), strict=True):
             notes[i] = replace(notes[i], string=string, fret=fret)
-    return replace(score, notes=tuple(notes))
+    # A note that changed strings may now meet a sustain there.
+    moved = {**edited, **{notes[index].id: "own" for index in free}}
+    return score.with_notes(score.settle(notes, moved, in_window, chosen_ends))
 
 
 def _chord_strings(
@@ -476,17 +587,17 @@ def _chord_strings(
                    key=lambda combination: _chord_fingering_cost(combination, current, profile))
         return [(choice.string, choice.fret) for choice in best]
     resolved = _assign_distinct_chord_strings(
-        [ResolvedTabNote(n.pitch, n.start_slot, n.end_slot, n.string, n.fret) for n in chord],
+        [ResolvedTabNote(n.pitch, 0, 1, n.string, n.fret) for n in chord],
         strings, profile,
     )
     return [(note.string, note.fret) for note in resolved]
 
 
 def _changes(
-    before: SongScore,
-    after: SongScore,
+    before: ReviewScore,
+    after: ReviewScore,
     edited: Mapping[str, Origin],
-    touched: Sequence[tuple[int, int, Origin]],
+    touched: Sequence[tuple[float, float, Origin]],
 ) -> tuple[NoteChange, ...]:
     """Every note difference, attributed to the edit that caused it.
 
@@ -507,7 +618,7 @@ def _changes(
             return edited[note.id]
         nearest = min(
             touched,
-            key=lambda t: (max(t[0] - note.end_slot, note.start_slot - t[1], 0),
+            key=lambda t: (max(t[0] - note.end, note.start - t[1], 0),
                            t[2] != "requested"),
             default=None,
         )
@@ -521,17 +632,19 @@ def _changes(
         previous = old.get(note_id)
         if previous is None:
             changes.append(change("added", None, note))
-        elif (previous.pitch, previous.start_slot, previous.end_slot) != (
-            note.pitch, note.start_slot, note.end_slot
-        ):
+        elif (previous.pitch, previous.start, previous.end) != (note.pitch, note.start, note.end):
             changes.append(change("changed", previous, note))
         elif (previous.string, previous.fret) != (note.string, note.fret):
             changes.append(change("refingered", previous, note))
-    changes.sort(key=_change_slot)
+        elif (previous.techniques, previous.slide_to, previous.slide_unpitched_to) != (
+            note.techniques, note.slide_to, note.slide_unpitched_to
+        ):
+            changes.append(change("technique", previous, note))
+    changes.sort(key=_change_start)
     return tuple(changes)
 
 
-def _change_slot(change: NoteChange) -> int:
+def _change_start(change: NoteChange) -> float:
     note = change.after or change.before
     assert note is not None
-    return note.start_slot
+    return note.start

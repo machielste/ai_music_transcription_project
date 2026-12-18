@@ -7,6 +7,7 @@ structured answer is validated and applied here; the model never writes files.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -14,17 +15,22 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
-from typing import Any
 
 from bass_transcriber.review.edits import apply_edits, parse_edits
 from bass_transcriber.review.guidance import DEFAULT_GUIDANCE, load_guidance
-from bass_transcriber.review.score import SongScore, notes_between
-from bass_transcriber.review.session import ReviewSession, write_json
-from bass_transcriber.review.tools import bar_view, notes_table, seconds_value
+from bass_transcriber.review.jobs import Cancelled, Progress, running_job
+from bass_transcriber.review.native import SLOTS_PER_BEAT, NativeSongScore, legend
+from bass_transcriber.review.score import ReviewScore, SongScore, notes_between
+from bass_transcriber.review.session import Document, Session, write_json
+from bass_transcriber.review.tools import (
+    bar_view,
+    native_edit_fields,
+    notes_table,
+    seconds_value,
+)
 
-Document = dict[str, Any]
-Progress = Callable[[str], None]
 Runner = Callable[[Path, str, Document, Progress], Document]
 TIMEOUT_SECONDS = 20 * 60
 CONTEXT_BEFORE = 8.0
@@ -102,7 +108,7 @@ _TOOL_PROGRESS = {
 
 
 def revise(
-    session: ReviewSession,
+    session: Session,
     base_version: int,
     comment_ids: list[str] | None = None,
     *,
@@ -118,29 +124,19 @@ def revise(
     if not pending:
         raise ValueError("there are no pending comments to work on")
     score = session.version_score(base_version)
+    native = isinstance(score, NativeSongScore)
     guidance, _ = load_guidance()
-    job = session.begin_job(base_version, [c["id"] for c in pending])
-    folder = session.root / "jobs" / str(job["id"])
-    stop = threading.Event()
-
-    def report(message: str) -> None:
-        session.update_job(job, message=message)
-        progress(message)
-
-    def heartbeat() -> None:
-        while not stop.wait(15):
-            session.update_job(job)
-
-    threading.Thread(target=heartbeat, daemon=True).start()
-    try:
-        folder.mkdir(parents=True)
+    with running_job(session, base_version, [c["id"] for c in pending], progress) as job:
         prompt = build_prompt(session, score, base_version, pending, guidance)
-        (folder / "prompt.md").write_text(prompt, encoding="utf-8")
-        report("Asking Claude to revise the transcription")
-        answer = (runner or run_claude)(folder, prompt, _tool_config(session, base_version, folder),
-                                        report)
-        write_json(folder / "answer.json", answer)
-        edits = parse_edits(_strip_nulls(answer.get("edits", [])), score.string_numbers)
+        (job.folder / "prompt.md").write_text(prompt, encoding="utf-8")
+        job.report("Asking Claude to revise the transcription")
+        run = runner or partial(run_claude, schema=result_schema(score), cancelled=job.cancelled)
+        answer = run(job.folder, prompt, _tool_config(session, base_version, job.folder),
+                     job.report)
+        job.check()
+        write_json(job.folder / "answer.json", answer)
+        edits = parse_edits(_strip_nulls(answer.get("edits", [])), score.string_numbers,
+                            native=native)
         known = {c["id"] for c in pending}
         replies = [
             {"comment": str(r.get("comment")), "status": str(r.get("status", "done")),
@@ -153,68 +149,60 @@ def revise(
              "what": str(f.get("what", ""))[:MAX_REPLY_CHARS]}
             for f in answer.get("own_fixes", []) if isinstance(f, dict)
         ]
-        report("Applying the edits and re-fingering")
+        job.report("Applying the edits and re-fingering")
         result = apply_edits(score, edits, profile=session.profile,
                              new_id_prefix=f"v{max(session.version_numbers()) + 1}-")
         failed = [
             {"edit": o.index, "error": o.message} for o in result.outcomes if not o.applied
         ]
         if not result.changes:
-            outcome: Document = {"state": "no_changes", "version": None, "summary": summary,
-                                 "replies": replies, "failed_edits": failed}
-        else:
-            report("Writing the new version")
-            version = session.write_version(
-                base_version, result, comments=sorted(known), replies=replies,
-                summary=summary, job=str(job["id"]), own_fixes=own_fixes, guidance=guidance,
-            )
-            own = sum(change.origin == "own" for change in result.changes)
-            outcome = {"state": "done", "version": version["number"], "summary": summary,
-                       "replies": replies, "own_fixes": own_fixes, "failed_edits": failed,
-                       "changes": len(result.changes), "own_changes": own}
-        session.update_job(job, state="done", message="Finished", result=outcome)
-        return outcome
-    except BaseException as error:
-        session.update_job(job, state="failed", message=str(error) or type(error).__name__)
-        raise
-    finally:
-        stop.set()
+            return job.finish({"state": "no_changes", "version": None, "summary": summary,
+                               "replies": replies, "failed_edits": failed})
+        job.report("Writing the new version")
+        version = session.write_version(
+            base_version, result, comments=sorted(known), replies=replies,
+            summary=summary, job=job.id, own_fixes=own_fixes, guidance=guidance,
+            details={"mode": "review", **job.runner_details()},
+        )
+        own = sum(change.origin == "own" for change in result.changes)
+        return job.finish({"state": "done", "version": version["number"], "summary": summary,
+                           "replies": replies, "own_fixes": own_fixes, "failed_edits": failed,
+                           "changes": len(result.changes), "own_changes": own})
 
 
-def apply_manual_edits(session: ReviewSession, base_version: int, edits_file: Path) -> Document:
+def apply_manual_edits(session: Session, base_version: int, edits_file: Path) -> Document:
     """Apply an edits JSON file (a list, or ``{"edits": [...]}``) as a new version."""
     payload = json.loads(edits_file.read_text(encoding="utf-8"))
     score = session.version_score(base_version)
     edits = parse_edits(payload.get("edits") if isinstance(payload, dict) else payload,
-                        score.string_numbers)
-    job = session.begin_job(base_version, [])
-    try:
+                        score.string_numbers, native=isinstance(score, NativeSongScore))
+    with running_job(session, base_version, [], lambda message: None, mode="manual") as job:
         result = apply_edits(score, edits, profile=session.profile,
                              new_id_prefix=f"v{max(session.version_numbers()) + 1}-")
         failed = [{"edit": o.index, "error": o.message} for o in result.outcomes if not o.applied]
         number = None
         if result.changes:
-            number = session.write_version(base_version, result, comments=[], replies=[],
-                                           summary=f"Manual edits from {edits_file.name}",
-                                           job=None)["number"]
-        outcome = {"state": "done" if number else "no_changes", "version": number,
-                   "failed_edits": failed, "changes": len(result.changes)}
-        session.update_job(job, state="done", message="Finished", result=outcome)
-        return outcome
-    except BaseException as error:
-        session.update_job(job, state="failed", message=str(error) or type(error).__name__)
-        raise
+            number = session.write_version(
+                base_version, result, comments=[], replies=[],
+                summary=f"Manual edits from {edits_file.name}", job=job.id,
+                details={"mode": "manual"},
+            )["number"]
+        return job.finish({"state": "done" if number else "no_changes", "version": number,
+                           "failed_edits": failed, "changes": len(result.changes)})
 
 
-def build_prompt(session: ReviewSession, score: SongScore, version: int,
+def result_schema(score: ReviewScore) -> Document:
+    """The structured answer a pass must give, with edit fields for the score's format."""
+    if not isinstance(score, NativeSongScore):
+        return RESULT_SCHEMA
+    schema: Document = copy.deepcopy(RESULT_SCHEMA)
+    edit = schema["properties"]["edits"]["items"]
+    edit["properties"] = native_edit_fields(edit["properties"])
+    return schema
+
+
+def build_prompt(session: Session, score: ReviewScore, version: int,
                  comments: list[Document], guidance: str | None = None) -> str:
-    strings = ", ".join(
-        f"{score.string_name(number)} (number {number}, open MIDI {pitch})"
-        for number, pitch in score.strings
-    )
-    tempos = sorted(score.bar_tempos)
-    tempo = tempos[len(tempos) // 2]
-    minutes, seconds = divmod(score.duration_seconds, 60)
     evidence = (
         "A separated bass stem is available for audio_evidence."
         if session.stem_audio() else
@@ -223,22 +211,20 @@ def build_prompt(session: ReviewSession, score: SongScore, version: int,
     if session.raw_notes():
         evidence += " The model's raw notes are available through model_notes."
     sections = [
-        _INSTRUCTIONS,
+        _INTRODUCTION + (_NATIVE_RULES if isinstance(score, NativeSongScore) else _SLOT_RULES)
+        + _HOW_TO_WORK,
         "## The player's standing instructions",
         "These apply to every pass and set how freely you may fix things beyond the "
         "comments. They take precedence over the defaults above.\n\n"
         + "\n".join(f"> {line}" for line in (guidance or DEFAULT_GUIDANCE).splitlines()),
         "## Song",
-        f"{score.title}. {len(score.strings)}-string bass tuned {score.tuning_name}. "
-        f"Strings, highest first: {strings}. Frets 0-24. In edits, name a string by its "
-        'letter ("A"), as the bar view does.',
-        f"4/4 at about {tempo:g} BPM, {len(score.bar_tempos)} bars, "
-        f"{int(minutes)}:{seconds:04.1f} long. Bar N starts at slot 32*(N-1). "
-        f"Fingering style: {session.profile or 'lowest fret'}.",
+        describe_bass(score) + ' In edits, name a string by its letter ("A"), as the bar '
+        "view does.",
+        describe_timing(score) + f" Fingering style: {session.profile or 'lowest fret'}.",
         evidence,
         f"You are editing version {version}.",
         "## The whole song, one bar per line",
-        _BAR_LEGEND,
+        legend(score) if isinstance(score, NativeSongScore) else _BAR_LEGEND,
         "```\n" + bar_view(score) + "\n```",
         "## Comments to work on",
     ]
@@ -258,12 +244,41 @@ def build_prompt(session: ReviewSession, score: SongScore, version: int,
     return "\n\n".join(sections) + "\n"
 
 
-_INSTRUCTIONS = """\
+def describe_bass(score: ReviewScore) -> str:
+    strings = ", ".join(
+        f"{score.string_name(number)} (number {number}, open MIDI {pitch})"
+        for number, pitch in score.strings
+    )
+    return (f"{score.title}. {len(score.strings)}-string bass tuned {score.tuning_name}. "
+            f"Strings, highest first: {strings}. Frets 0-24.")
+
+
+def describe_timing(score: ReviewScore) -> str:
+    minutes, seconds = divmod(score.duration_seconds, 60)
+    length = f"{int(minutes)}:{seconds:04.1f} long"
+    if isinstance(score, SongScore):
+        tempos = sorted(score.bar_tempos)
+        return (f"4/4 at about {tempos[len(tempos) // 2]:g} BPM, {len(score.bar_tempos)} bars, "
+                f"{length}. Bar N starts at slot 32*(N-1).")
+    assert isinstance(score, NativeSongScore)
+    if not score.grid.has_beats:
+        return f"The recording is {length}. Its beats are not known."
+    tempo = 60 / (SLOTS_PER_BEAT * score.mean_seconds_per_slot)
+    text = f"About {tempo:.0f} beats per minute, following the recording, {length}."
+    if score.grid.has_bars:
+        text += f" {len(score.grid.downbeats)} detected bar lines."
+    return text
+
+
+_INTRODUCTION = """\
 You are revising an automatic bass transcription. The player listened to it in a
 tab player, paused, and dictated comments. The comments came from speech
 recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
 "a string" for the A string); read them as a bassist would.
 
+"""
+
+_SLOT_RULES = """\
 ## Time and positions
 - A comment's time is the playhead when the player paused. The passage they mean
   usually ends at or a few seconds before that point. Unless the comment names a
@@ -294,6 +309,57 @@ recognition and can contain recognition mistakes ("for" for 4, "fred" for fret,
   A new attack ends notes still sounding at that moment, except notes that start
   together (chords).
 
+"""
+
+_NATIVE_RULES = """\
+## Time and positions
+- A comment's time is the playhead when the player paused. The passage they mean
+  usually ends at or a few seconds before that point. Unless the comment names a
+  place or says otherwise, look at the preceding ~6 seconds first.
+- The recording is the clock. Every note has an exact start and end in seconds.
+  Bars and beats are a ruler over it: "b12:2.5" is bar 12, halfway between beats
+  2 and 3. Beats follow the players, so they are not evenly spaced.
+- A comment can also apply song-wide ("every time this riff comes back").
+
+## Edits: the only way to change the song
+- {"op":"delete","note":"n123"}
+- {"op":"add","pitch":40,"start":"b12:2.5","end":"b12:3"} adds a note whose
+  fingering is chosen automatically. Give "string" and "fret" as well when you
+  want it in a particular place.
+- {"op":"change","note":"n123", ...} with any of pitch, start, end, string, fret,
+  techniques, slide_to, slide_unpitched_to, clear_slide. Whatever you leave out
+  or set to null keeps its exact value. Moving only the start keeps the length;
+  giving only the end changes the length.
+- Use musical positions for start and end. Exact seconds are possible when the
+  player clearly plays off the beat; do not "correct" such notes otherwise.
+- "string" is the string's letter, e.g. {"string":"A","fret":2}. Giving string
+  and fret sets where the note is played and keeps its pitch unless you also
+  change the pitch; a placement that does not sound the pitch is rejected. Giving
+  a note's current string and fret keeps it where it is.
+- "techniques" replaces the note's whole list: slap, pop, ghost, palm_mute,
+  harmonic, pinch_harmonic, bend. They combine, as in ["slap","ghost"] for a
+  muted slap, except slap with pop. [] removes them all. A ghost note is a muted
+  attack: turn a note into one instead of deleting it when there is a hit but no
+  clear pitch. Its fret then only shows where the hand is, so leave it there.
+- "slide_to" is the fret where a pitched slide arrives at the note's end;
+  "slide_unpitched_to" is the fret a slide trails off towards. The slide stays on
+  the note's string. {"clear_slide":true} removes it.
+- Every edit carries an "origin" and a short "reason". "requested" means a
+  comment asked for it; give that comment's id in "comment". "own" means you
+  decided it yourself.
+- Requested placements, techniques and slides are pinned (* in the bar view): only
+  a comment can change those notes, and own edits may never touch them. Every
+  placement you set, requested or own, also stays put when later edits re-finger
+  around it.
+- Other notes within a bar of a moved, added or removed note may be re-fingered
+  automatically with the run's fingering style. Marking a technique moves nothing.
+  check_edits lists every side effect. If one moves a note you want to stay, add
+  an edit with that note's current string and fret. A string plays one note at a
+  time, so a new attack ends the note before it on that string.
+
+"""
+
+_HOW_TO_WORK = """\
 ## How to work
 - The whole song is in this prompt, one bar per line. Find what a comment refers
   to by reading it yourself and judging it musically. When a comment applies to
@@ -337,7 +403,7 @@ and * marks a pinned placement. The ids at the end list the same
 notes in the same order. Runs of empty bars share one line ("-")."""
 
 
-def _history(session: ReviewSession, version: int) -> list[str]:
+def _history(session: Session, version: int) -> list[str]:
     lineage: list[int] = []
     current: int | None = version
     while current is not None and current > 1:
@@ -377,7 +443,7 @@ def _strip_nulls(edits: object) -> object:
     ]
 
 
-def _tool_config(session: ReviewSession, version: int, folder: Path) -> Document:
+def _tool_config(session: Session, version: int, folder: Path) -> Document:
     return {
         "mcpServers": {
             "review": {
@@ -393,8 +459,15 @@ def _tool_config(session: ReviewSession, version: int, folder: Path) -> Document
     }
 
 
-def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progress) -> Document:
-    """Run headless Claude Code with only the review tools and return its structured answer."""
+def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progress, *,
+               schema: Document = RESULT_SCHEMA, cancelled: threading.Event | None = None,
+               ) -> Document:
+    """Run headless Claude Code with only the review tools and return its structured answer.
+
+    Claude gets text: the prompt and the tools' numbers. No audio or video is
+    sent. Setting ``cancelled`` stops it. ``runner.json`` in the job folder
+    records the model that answered and what the pass used.
+    """
     executable = os.environ.get("BASS_REVIEW_CLAUDE") or shutil.which("claude")
     if not executable:
         raise RuntimeError("Claude Code (claude) is not on PATH; install it and sign in")
@@ -403,7 +476,7 @@ def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progr
     command = [
         executable, "-p",
         "--output-format", "stream-json", "--verbose",
-        "--json-schema", json.dumps(RESULT_SCHEMA, separators=(",", ":")),
+        "--json-schema", json.dumps(schema, separators=(",", ":")),
         "--tools", "",
         "--mcp-config", str(config), "--strict-mcp-config",
         "--allowedTools", "mcp__review",
@@ -425,6 +498,11 @@ def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progr
         )
         timer = threading.Timer(TIMEOUT_SECONDS, process.kill)
         timer.start()
+        finished = threading.Event()
+        if cancelled is not None:
+            threading.Thread(target=_kill_when_cancelled, args=(process, cancelled, finished),
+                             daemon=True).start()
+        answered_by: str | None = None
         result: Document | None = None
         try:
             assert process.stdin is not None and process.stdout is not None
@@ -438,23 +516,42 @@ def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progr
                     continue
                 if event.get("type") == "result":
                     result = event
+                elif event.get("type") == "system" and event.get("model"):
+                    answered_by = str(event["model"])
                 elif event.get("type") == "assistant":
                     for block in event.get("message", {}).get("content", []):
                         if block.get("type") == "tool_use" and (text := _describe_tool(block)):
                             progress(text)
             process.wait()
         finally:
+            finished.set()
             timer.cancel()
             if process.poll() is None:
                 process.kill()
+    if cancelled is not None and cancelled.is_set():
+        raise Cancelled
     if result is None:
         detail = stderr.read_text(encoding="utf-8").strip()[-500:]
         raise RuntimeError(f"Claude ended without an answer. {detail}".strip())
     if result.get("is_error") or not isinstance(result.get("structured_output"), dict):
         detail = str(result.get("result", ""))[:500]
         raise RuntimeError(f"Claude could not finish the revision: {detail}")
+    write_json(folder / "runner.json", {
+        "runner": "Claude Code", "model": answered_by,
+        "usage": {key: result[key] for key in ("total_cost_usd", "duration_ms", "num_turns")
+                  if key in result},
+    })
     answer: Document = result["structured_output"]
     return answer
+
+
+def _kill_when_cancelled(process: subprocess.Popen[str], cancelled: threading.Event,
+                         finished: threading.Event) -> None:
+    while not finished.is_set():
+        if cancelled.wait(0.2):
+            if process.poll() is None:
+                process.kill()
+            return
 
 
 def _describe_tool(block: Document) -> str | None:

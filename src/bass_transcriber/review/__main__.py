@@ -18,7 +18,7 @@ from bass_transcriber.review.guidance import (
     load_guidance,
     save_guidance,
 )
-from bass_transcriber.review.session import ReviewSession
+from bass_transcriber.review.session import Session, open_session
 
 
 def _emit(document: dict[str, Any]) -> None:
@@ -53,6 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
     change = steps.add_parser("set")
     change.add_argument("--text", required=True)
     steps.add_parser("reset")
+    cancel = commands.add_parser("cancel", help="stop the pass that is running for a song")
+    cancel.add_argument("song", type=Path)
+    export = commands.add_parser("export", help="save a version of a .basstab as its own project")
+    export.add_argument("song", type=Path)
+    export.add_argument("--version", type=int, required=True)
+    export.add_argument("--output", "-o", type=Path, required=True)
     apply = commands.add_parser("apply", help="apply an edits JSON file without AI")
     apply.add_argument("song", type=Path)
     apply.add_argument("--version", type=int, required=True)
@@ -76,29 +82,42 @@ def main(argv: list[str] | None = None) -> int:
         if not song.is_file():
             raise ValueError(f"song not found: {song}")
         if args.command == "status":
-            session_exists = ReviewSession.exists_for(song)
-            _emit({"ok": True, "status": ReviewSession.open(song).status()
+            session_exists = Session.exists_for(song)
+            _emit({"ok": True, "status": open_session(song).status()
                    if session_exists else None})
         elif args.command == "comment" and args.action == "add":
-            session = ReviewSession.open(song)
+            session = open_session(song)
             _emit({"ok": True, "comment": session.add_comment(args.version, args.time, args.text),
                    "status": session.status()})
         elif args.command == "comment":
-            session = ReviewSession.open(song, create=False)
+            session = open_session(song, create=False)
             session.delete_comment(args.id)
             _emit({"ok": True, "status": session.status()})
         elif args.command == "revise":
             from bass_transcriber.review.agent import revise
 
-            session = ReviewSession.open(song, create=False)
+            session = open_session(song, create=False)
             result = revise(session, args.version, args.comments,
                             progress=lambda message: _emit({"event": "progress",
                                                             "message": message}))
             _emit({"ok": True, "event": "done", "result": result, "status": session.status()})
+        elif args.command == "cancel":
+            session = open_session(song, create=False)
+            _emit({"ok": True, "cancelled": session.cancel_job()})
+        elif args.command == "export":
+            from bass_transcriber.review.native_session import NativeSession
+
+            session = open_session(song)
+            if not isinstance(session, NativeSession):
+                raise ValueError("only .basstab versions can be exported; a ToneLib version "
+                                 "already is a project of its own")
+            exported = session.export_version(args.version, args.output)
+            _emit({"ok": True, "output": str(exported.output),
+                   "project_id": exported.project.project_id})
         else:
             from bass_transcriber.review.agent import apply_manual_edits
 
-            session = ReviewSession.open(song)
+            session = open_session(song)
             result = apply_manual_edits(session, args.version, args.edits)
             _emit({"ok": True, "result": result, "status": session.status()})
         return 0

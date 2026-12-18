@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from bass_transcriber.review.score import ScoreNote, SongScore, pitch_name
+from bass_transcriber.review.score import ReviewScore, ScoreNote, SongScore, pitch_name
 
 MAX_WINDOW_SECONDS = 15.0
 SAMPLE_RATE = 22050
@@ -51,7 +51,7 @@ def load_window(source: Path, start: float, end: float, *, archive_entry: str | 
 def analyze(
     samples: Any,
     start: float,
-    score: SongScore,
+    score: ReviewScore,
     notes: Sequence[ScoreNote],
 ) -> dict[str, Any]:
     """Onsets with pitch candidates, and how well each transcribed pitch is supported."""
@@ -95,11 +95,17 @@ def analyze(
             candidates.append({"midi": midi, "name": pitch_name(midi),
                                "salience": round(float(profile[index]) / peak, 2)})
         time = start + float(frame) * frame_seconds
-        slot = score.slot_at(time)
+        if isinstance(score, SongScore):
+            slot = score.slot_at(time)
+            where: dict[str, Any] = {
+                "position": score.position(max(0, min(round(slot), score.total_slots - 1))),
+                "slot": round(slot, 1),
+            }
+        else:
+            where = {"position": score.position(time)}
         onsets.append({
             "time": round(time, 3),
-            "position": score.position(max(0, min(round(slot), score.total_slots - 1))),
-            "slot": round(slot, 1),
+            **where,
             "strength": round(float(envelope[frame]) / envelope_peak, 2),
             "pitches": candidates,
         })
@@ -107,7 +113,7 @@ def analyze(
     onset_times = [start + float(f) * frame_seconds for f in frames]
     checked = []
     for note in notes:
-        begin = score.seconds_at(note.start_slot)
+        begin = score.seconds_at(note.start)
         if not start <= begin < start + duration:
             continue
         first = int((begin - start) / frame_seconds)

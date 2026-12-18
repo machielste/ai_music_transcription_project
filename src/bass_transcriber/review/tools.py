@@ -18,17 +18,26 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from bass_transcriber.review.edits import NoteChange, apply_edits, parse_edits
+from bass_transcriber.native_score import TECHNIQUES
+from bass_transcriber.review import native
+from bass_transcriber.review.edits import (
+    NoteChange,
+    apply_edits,
+    describe_shape,
+    parse_edits,
+)
+from bass_transcriber.review.native import NativeSongScore
 from bass_transcriber.review.score import (
     SLOTS_PER_BAR,
     SLOTS_PER_BEAT,
+    ReviewScore,
     ScoreNote,
     SongScore,
     describe_notes,
     notes_between,
     pitch_name,
 )
-from bass_transcriber.review.session import ReviewSession
+from bass_transcriber.review.session import Session, load_session
 
 Document = dict[str, Any]
 MAX_NOTES = 300
@@ -46,23 +55,43 @@ _RANGE = {
     "properties": _RANGE_PROPERTIES,
     "required": ["start_seconds", "end_seconds"],
 }
-_EDIT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "op": {"type": "string", "enum": ["add", "delete", "change"]},
-        "note": {"type": ["string", "null"]},
-        "pitch": {"type": ["integer", "null"]},
-        "string": {"type": ["string", "integer", "null"],
-                   "description": 'String letter such as "A", or its Guitar Pro number'},
-        "fret": {"type": ["integer", "null"]},
-        "start_slot": {"type": ["integer", "null"]},
-        "end_slot": {"type": ["integer", "null"]},
-        "origin": {"type": "string", "enum": ["requested", "own"]},
-        "comment": {"type": ["string", "null"]},
-        "reason": {"type": ["string", "null"]},
-    },
-    "required": ["op", "origin"],
+_PROPERTIES: Document = {
+    "op": {"type": "string", "enum": ["add", "delete", "change"]},
+    "note": {"type": ["string", "null"]},
+    "pitch": {"type": ["integer", "null"]},
+    "string": {"type": ["string", "integer", "null"],
+               "description": 'String letter such as "A", or its Guitar Pro number'},
+    "fret": {"type": ["integer", "null"]},
+    "start_slot": {"type": ["integer", "null"]},
+    "end_slot": {"type": ["integer", "null"]},
+    "origin": {"type": "string", "enum": ["requested", "own"]},
+    "comment": {"type": ["string", "null"]},
+    "reason": {"type": ["string", "null"]},
 }
+_EDIT_SCHEMA: Document = {
+    "type": "object", "properties": _PROPERTIES, "required": ["op", "origin"],
+}
+_POSITION = {"type": ["string", "number", "null"],
+             "description": 'A position such as "b12:2.5", or exact seconds'}
+NATIVE_EDIT_FIELDS: Document = {
+    "start": _POSITION,
+    "end": _POSITION,
+    "techniques": {
+        "type": ["array", "null"], "items": {"type": "string", "enum": list(TECHNIQUES)},
+        "description": "Everything that applies to the note afterwards; [] clears, null keeps",
+    },
+    "slide_to": {"type": ["integer", "null"], "description": "Fret a pitched slide lands on"},
+    "slide_unpitched_to": {"type": ["integer", "null"],
+                           "description": "Fret an unpitched slide trails off towards"},
+    "clear_slide": {"type": ["boolean", "null"], "description": "true removes the slide"},
+}
+
+
+def native_edit_fields(properties: Document) -> Document:
+    """An edit's JSON properties for a native score: times and techniques, not slots."""
+    return {**{key: value for key, value in properties.items()
+               if key not in ("start_slot", "end_slot")}, **NATIVE_EDIT_FIELDS}
+
 
 TOOLS: list[Document] = [
     {
@@ -117,8 +146,19 @@ TOOLS: list[Document] = [
 ]
 
 
+def tools_for(score: ReviewScore) -> list[Document]:
+    """The tool descriptions, with the edit fields that fit the score's format."""
+    if not isinstance(score, NativeSongScore):
+        return TOOLS
+    edit = {**_EDIT_SCHEMA, "properties": native_edit_fields(_PROPERTIES)}
+    schema = {"type": "object", "properties": {"edits": {"type": "array", "items": edit}},
+              "required": ["edits"]}
+    return [{**tool, "inputSchema": schema} if tool["name"] == "check_edits" else tool
+            for tool in TOOLS]
+
+
 class ReviewTools:
-    def __init__(self, session: ReviewSession, version: int) -> None:
+    def __init__(self, session: Session, version: int) -> None:
         self.session = session
         self.version = version
         self.score = session.version_score(version)
@@ -150,8 +190,8 @@ class ReviewTools:
             samples = load_window(stem, start, end)
             source = "separated bass stem"
         else:
-            entry = _backing_entry(self.session.original)
-            samples = load_window(self.session.original, start, end, archive_entry=entry)
+            archive, entry = self.session.backing()
+            samples = load_window(archive, start, end, archive_entry=entry)
             source = "full mix (no bass stem was kept for this run; evidence is weaker)"
         result = analyze(samples, start, self.score, notes_between(self.score, start, end))
         return {"source": source, "start_seconds": start, "end_seconds": end, **result}
@@ -177,11 +217,12 @@ class ReviewTools:
     def tool_check_edits(self, arguments: Document) -> Document:
         """A compact dry run: large edit lists must fit in one tool result."""
         edits = parse_edits(_without_nulls(arguments.get("edits", [])),
-                            self.score.string_numbers)
+                            self.score.string_numbers,
+                            native=isinstance(self.score, NativeSongScore))
         result = apply_edits(self.score, edits, profile=self.session.profile,
                              new_id_prefix="new")
         bars = sorted({
-            note.start_slot // SLOTS_PER_BAR
+            self.score.bar_of(note.start)
             for change in result.changes for note in (change.before, change.after) if note
         })
         return {
@@ -198,8 +239,20 @@ class ReviewTools:
         }
 
 
-def bar_view(score: SongScore) -> str:
-    """The whole song, one bar per line, so repeated passages look alike.
+def bar_view(score: ReviewScore) -> str:
+    """The whole song, one bar per line, so repeated passages look alike."""
+    return native.view(score) if isinstance(score, NativeSongScore) else _slot_view(score)
+
+
+def bar_line(score: ReviewScore, bar: int) -> str:
+    """One bar in the bar-view notation, by its :meth:`ReviewScore.bar_of` number."""
+    if isinstance(score, NativeSongScore):
+        return native.line_text(score, bar, native.notes_by_line(score).get(bar, []))
+    return _bar_line(score, bar, _notes_by_bar(score).get(bar, []))
+
+
+def _slot_view(score: ReviewScore) -> str:
+    """The view of a ToneLib score.
 
     Each note reads ``beat:pitch@<string>:<fret>/length``, for example
     ``2.25:B1@A:2/15`` is B1 on the A string at fret 2. Beats count from 1 within
@@ -208,6 +261,7 @@ def bar_view(score: SongScore) -> str:
     line, so the musical part of two identical bars is identical text. Runs of
     empty bars share one line.
     """
+    assert isinstance(score, SongScore)
     by_bar = _notes_by_bar(score)
     lines: list[str] = []
     empty_from: int | None = None
@@ -229,19 +283,14 @@ def bar_view(score: SongScore) -> str:
     return "\n".join(lines)
 
 
-def bar_line(score: SongScore, bar: int) -> str:
-    """One bar (counted from 0) in the bar-view notation."""
-    return _bar_line(score, bar, _notes_by_bar(score).get(bar, []))
-
-
-def _notes_by_bar(score: SongScore) -> dict[int, list[ScoreNote]]:
+def _notes_by_bar(score: ReviewScore) -> dict[int, list[ScoreNote]]:
     by_bar: dict[int, list[ScoreNote]] = {}
     for note in sorted(score.notes, key=lambda n: (n.start_slot, n.pitch)):
         by_bar.setdefault(note.start_slot // SLOTS_PER_BAR, []).append(note)
     return by_bar
 
 
-def _bar_line(score: SongScore, bar: int, notes: list[ScoreNote]) -> str:
+def _bar_line(score: ReviewScore, bar: int, notes: list[ScoreNote]) -> str:
     start = f"b{bar + 1} {_clock(score.seconds_at(bar * SLOTS_PER_BAR))} | "
     if not notes:
         return start + "-"
@@ -255,23 +304,32 @@ def _bar_line(score: SongScore, bar: int, notes: list[ScoreNote]) -> str:
     return start + " ".join(tokens) + " | " + " ".join(note.id for note in notes)
 
 
-def _place(score: SongScore, note: ScoreNote) -> str:
+def _place(score: ReviewScore, note: ScoreNote) -> str:
     return f"{score.string_name(note.string)}:{note.fret}"
 
 
-def _side_effect(score: SongScore, change: NoteChange) -> str:
+def _length(score: ReviewScore, note: ScoreNote) -> str:
+    if isinstance(score, NativeSongScore):
+        return native.shown_timing(score, note)[1]
+    return str(note.end_slot - note.start_slot)
+
+
+def _side_effect(score: ReviewScore, change: NoteChange) -> str:
     note = change.after or change.before
     assert note is not None
-    where = f"{note.id} {pitch_name(note.pitch)} {score.position(note.start_slot)}"
+    where = f"{note.id} {pitch_name(note.pitch)} {score.position(note.start)}"
     before, after = change.before, change.after
     if before is None or after is None:
         return f"{where}: {change.kind}"
     parts = []
     if (before.string, before.fret) != (after.string, after.fret):
         parts.append(f"re-fingered {_place(score, before)} -> {_place(score, after)}")
-    if (before.start_slot, before.end_slot) != (after.start_slot, after.end_slot):
-        parts.append(f"length {before.end_slot - before.start_slot} -> "
-                     f"{after.end_slot - after.start_slot} slots (a new attack ends it)")
+    if (before.start, before.end) != (after.start, after.end):
+        unit = "slots"
+        if isinstance(score, NativeSongScore):
+            unit = "beats" if score.grid.has_beats else "seconds"
+        parts.append(f"length {_length(score, before)} -> {_length(score, after)} {unit} "
+                     "(a new attack ends it)")
     return f"{where}: {', '.join(parts) or change.kind}"
 
 
@@ -280,23 +338,25 @@ def _clock(seconds: float) -> str:
     return f"{int(minutes)}:{rest:04.1f}"
 
 
-def notes_table(score: SongScore, notes: list[ScoreNote]) -> str:
+def notes_table(score: ReviewScore, notes: list[ScoreNote]) -> str:
     """Compact text rows for prompts."""
+    slots = isinstance(score, SongScore)
     lines = []
     for note in notes:
-        seconds = score.seconds_at(note.start_slot)
+        seconds = score.seconds_at(note.start)
         minutes, rest = divmod(seconds, 60)
+        timing = (f"slot {note.start_slot:>5} len {note.end_slot - note.start_slot:>2}" if slots
+                  else f"to {note.end:.3f}s ({_length(score, note)})")
         lines.append(
-            f"{note.id:>6}  {int(minutes)}:{rest:06.3f}  {score.position(note.start_slot):<22} "
-            f"slot {note.start_slot:>5} len {note.end_slot - note.start_slot:>2}  "
-            f"{pitch_name(note.pitch):<4}(MIDI {note.pitch})  "
-            f"{score.string_name(note.string)} string fret {note.fret}"
+            f"{note.id:>6}  {int(minutes)}:{rest:06.3f}  {score.position(note.start):<22} "
+            f"{timing}  {pitch_name(note.pitch):<4}(MIDI {note.pitch})  "
+            f"{score.string_name(note.string)} string fret {note.fret}{describe_shape(note)}"
             + ("  [pinned]" if note.pinned else "")
         )
     return "\n".join(lines) if lines else "(no notes)"
 
 
-def _rows(score: SongScore, notes: list[ScoreNote]) -> list[Document]:
+def _rows(score: ReviewScore, notes: list[ScoreNote]) -> list[Document]:
     return describe_notes(score, notes)
 
 
@@ -338,18 +398,6 @@ def _without_nulls(edits: object) -> object:
     ]
 
 
-def _backing_entry(song: Path) -> str:
-    import xml.etree.ElementTree as ET
-    import zipfile
-
-    with zipfile.ZipFile(song) as archive:
-        root = ET.fromstring(archive.read("the_song.dat").rstrip(b"\0"))
-    entry = root.findtext("Backing_track1/audio/data_file")
-    if not entry:
-        raise ValueError("the project has no embedded backing audio")
-    return entry
-
-
 # MCP stdio transport: newline-delimited JSON-RPC 2.0.
 
 
@@ -374,7 +422,7 @@ def serve(tools: ReviewTools, log: Path | None) -> None:
                     "serverInfo": {"name": "bass-review", "version": "1.0.0"},
                 }
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": tools_for(tools.score)}
             elif method == "tools/call":
                 params = message.get("params", {})
                 name, arguments = params.get("name", ""), params.get("arguments") or {}
@@ -416,7 +464,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--version", type=int, required=True)
     parser.add_argument("--log", type=Path)
     args = parser.parse_args(argv)
-    session = ReviewSession.load(args.session)
+    session = load_session(args.session)
     serve(ReviewTools(session, args.version), args.log)
 
 

@@ -126,9 +126,10 @@ def export_draft(
 def write_basstab(
     output: Path, score: NativeScore, recording: Recording, *,
     title: str, artist: str = "", album: str = "", arrangement: str = "Bass",
-    source: Mapping[str, object],
+    source: Mapping[str, object], new_notes: bool = True,
 ) -> BasstabExport:
-    """Write a new project with notes this project created.
+    """Write a new project. ``new_notes`` applies the stricter rules for notes
+    made here; pass False for imported charts and their revisions.
 
     Never replaces a file, and leaves nothing behind when it fails.
     """
@@ -138,7 +139,8 @@ def write_basstab(
         raise FileExistsError(f"output already exists: {output}")
     # What a reader will make of this score, which is also what must be in the file.
     score = parse_score(score_payload(score), check_tuning(score.tuning))
-    check_new_notes(score.notes)
+    if new_notes:
+        check_new_notes(score.notes)
     manifest: dict[str, object] = {
         "format": FORMAT,
         "schema_version": SCHEMA_VERSION,

@@ -479,6 +479,27 @@ end-to-end pipeline.
 
 ## Review and AI revision
 
+Both `.basstab` projects and generated ToneLib `.song` projects can be reviewed,
+with the same commands. For a `.basstab`:
+
+- The project is version 1 and is never changed. `<song>.basstab.review` beside it
+  holds comments and one small JSON file per revision with every note. There is
+  one recording, in the project. A pass can start from any version, so two
+  revisions can branch from the same one.
+- Every note keeps its exact time unless an edit changes it. Edits name positions
+  as `b12:2.5` (bar 12, halfway between beats 2 and 3) or in seconds. Leaving a
+  field out keeps it; `"techniques": []` removes techniques and
+  `"clear_slide": true` removes a slide.
+- Edits can add slap, pop, ghost notes, palm mutes, harmonics and slides. Marking a
+  technique moves no other note. What a player asked for is pinned.
+- `python -m bass_transcriber.review export "Song.basstab" --version 2 --output
+  "Song v2.basstab"` saves a version as a project of its own.
+- `cancel` stops a running pass. Nothing is saved until a pass has finished and its
+  result is valid.
+
+The rest of this section describes ToneLib sessions. Comments, standing
+instructions, own fixes and passes work the same way for both.
+
 Generated songs can be refined by listening to them in the sibling **Tab Player**
 project. Pause anywhere, say what is wrong, and let an AI pass turn the comments
 into transcription and fingering edits. Each pass writes a new playable version.
