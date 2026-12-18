@@ -20,6 +20,8 @@ treating its scope as a requirement.
   `docs/basstab-format.md`.
 - `src/bass_transcriber/review/`: comment-driven review sessions and AI revision
   passes, run by the sibling Tab Player (`python -m bass_transcriber.review`).
+- `docs/native-basstab-handoff.md`: state of the `.basstab` work, and how to connect
+  an agent that can hear and watch to the whole-song pass.
 - `tests/`: automated checks.
 
 ## Windows Explorer registration: important isolation trap
