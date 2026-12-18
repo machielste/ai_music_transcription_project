@@ -503,6 +503,30 @@ with the same commands. For a `.basstab`:
 - `cancel` stops a running pass. Nothing is saved until a pass has finished and its
   result is valid.
 
+### AI Overhaul of a whole song
+
+An overhaul needs no comments. The agent sees the complete score as text, one bar
+per line, rewrites whatever it wants, and reports what it changed and where it is
+unsure. It starts from any version of a `.basstab` and adds a new one.
+
+```powershell
+uv run python -m bass_transcriber.review overhaul run "Song.basstab" --version 1 --request "Check the solo"
+```
+
+`run` uses Claude Code with your normal Claude usage. Claude gets the notes and
+numbers measured from the stem or recording. No audio or video is sent, so it can
+neither hear nor watch. For an agent in another app that can, `overhaul prepare`
+(same options, and `--video "cover.mp4"`) writes a folder with a prompt, the
+recording and `score.txt`; nothing is sent anywhere. Give the agent the folder and
+the media, let it edit `score.txt`, and run `overhaul publish "<folder>"`.
+
+Text that still reads the same keeps its exact times, and bars that are not
+returned stay as they are. Notes the player asked for are put back if a pass changes
+them. An unreadable line leaves its bar unchanged and is listed; if more than a
+tenth of the lines are unreadable, or a prepared score lost bars, nothing is saved.
+The answer stays in the session's `jobs` folder either way. Standing instructions
+are separate from those for comments: `guidance --mode overhaul show|set|reset`.
+
 The rest of this section describes ToneLib sessions. Comments, standing
 instructions, own fixes and passes work the same way for both.
 

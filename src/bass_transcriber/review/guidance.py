@@ -1,9 +1,11 @@
-"""The player's standing instructions for every AI review pass.
+"""The player's standing instructions for AI passes, one text per kind of pass.
 
-One global text, editable from the Tab Player's Review panel or the command
-line, is sent with every pass. It sets how freely Claude may fix things beyond
-the literal comments. The file lives in the user's settings folder, not in the
-repository: ``%APPDATA%\bass-transcriber\review-guidance.md`` on Windows,
+They are global and editable from the Tab Player or the command line. The review
+text is sent with every comment pass and sets how freely Claude may fix things
+beyond the literal comments. The overhaul text is sent with every whole-song
+pass and lives beside the other as ``overhaul-guidance.md``. The review file is in
+the user's settings folder, not in the repository:
+``%APPDATA%\bass-transcriber\review-guidance.md`` on Windows,
 ``~/.config/bass-transcriber/review-guidance.md`` elsewhere, or the path in
 ``BASS_REVIEW_GUIDANCE``.
 """
@@ -38,7 +40,22 @@ Leave something alone only when you think the change might be musically wrong, \
 and say why in your reply."""
 
 
-def guidance_path() -> Path:
+DEFAULT_OVERHAUL_GUIDANCE = """\
+Improve this whole bass transcription for accuracy and playability. Use the \
+original recording as the reference. The isolated stem may contain artifacts. A \
+cover may differ in timing, interpretation or fingering. Change as much or as \
+little as the evidence supports. Preserve intentional variations and \
+player-protected choices."""
+
+DEFAULTS = {"review": DEFAULT_GUIDANCE, "overhaul": DEFAULT_OVERHAUL_GUIDANCE}
+
+
+def guidance_path(mode: str = "review") -> Path:
+    path = _review_path()
+    return path if mode == "review" else path.with_name(f"{mode}-guidance.md")
+
+
+def _review_path() -> Path:
     configured = os.environ.get("BASS_REVIEW_GUIDANCE")
     if configured:
         return Path(configured)
@@ -47,23 +64,23 @@ def guidance_path() -> Path:
     return folder / "bass-transcriber" / "review-guidance.md"
 
 
-def load_guidance() -> tuple[str, bool]:
+def load_guidance(mode: str = "review") -> tuple[str, bool]:
     """The current instructions, and whether they are the built-in default."""
-    path = guidance_path()
+    path = guidance_path(mode)
     try:
         text = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
-        return DEFAULT_GUIDANCE, True
-    return (text, False) if text else (DEFAULT_GUIDANCE, True)
+        return DEFAULTS[mode], True
+    return (text, False) if text else (DEFAULTS[mode], True)
 
 
-def save_guidance(text: str) -> None:
+def save_guidance(text: str, mode: str = "review") -> None:
     """Store new instructions; empty text restores the default."""
     text = text.strip()
     if len(text) > MAX_GUIDANCE_CHARS:
-        raise ValueError(f"keep the review instructions under {MAX_GUIDANCE_CHARS} characters")
-    path = guidance_path()
-    if not text or text == DEFAULT_GUIDANCE:
+        raise ValueError(f"keep the {mode} instructions under {MAX_GUIDANCE_CHARS} characters")
+    path = guidance_path(mode)
+    if not text or text == DEFAULTS[mode]:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)

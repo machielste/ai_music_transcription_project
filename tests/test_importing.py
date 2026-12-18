@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -13,15 +12,13 @@ from typing import Any
 import numpy as np
 import pytest
 import soundfile
+from test_review import make_song
 
 from bass_transcriber.export.basstab import read_basstab
 from bass_transcriber.review import agent, importing
 from bass_transcriber.review.__main__ import main as review_cli
 from bass_transcriber.review.native_session import NativeSession
 from bass_transcriber.review.session import ReviewSession, open_session
-
-sys.path.insert(0, str(Path(__file__).parent))
-from test_review import make_song  # noqa: E402
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs FFmpeg")
 CHART: dict[str, Any] = {

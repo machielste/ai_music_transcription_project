@@ -146,8 +146,26 @@ TOOLS: list[Document] = [
 ]
 
 
-def tools_for(score: ReviewScore) -> list[Document]:
+CHECK_LINES: Document = {
+    "name": "check_lines",
+    "description": (
+        "Read rewritten bars back without saving anything. Reports lines that cannot be "
+        "read, sustains that end at the next note on their string, player-requested notes "
+        "that stay, how many notes change, and which notes would be removed. Run your final "
+        "lines through it in one call."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
+        "required": ["lines"],
+    },
+}
+
+
+def tools_for(score: ReviewScore, *, whole_song: bool = False) -> list[Document]:
     """The tool descriptions, with the edit fields that fit the score's format."""
+    if whole_song:
+        return [CHECK_LINES if tool["name"] == "check_edits" else tool for tool in TOOLS]
     if not isinstance(score, NativeSongScore):
         return TOOLS
     edit = {**_EDIT_SCHEMA, "properties": native_edit_fields(_PROPERTIES)}
@@ -158,14 +176,15 @@ def tools_for(score: ReviewScore) -> list[Document]:
 
 
 class ReviewTools:
-    def __init__(self, session: Session, version: int) -> None:
+    def __init__(self, session: Session, version: int, *, whole_song: bool = False) -> None:
         self.session = session
+        self.descriptions = tools_for(session.version_score(version), whole_song=whole_song)
         self.version = version
         self.score = session.version_score(version)
 
     def call(self, name: str, arguments: Document) -> Document:
         handler: Callable[[Document], Document] | None = getattr(self, f"tool_{name}", None)
-        if handler is None:
+        if handler is None or all(tool["name"] != name for tool in self.descriptions):
             raise ValueError(f"unknown tool {name}")
         return handler(arguments)
 
@@ -236,6 +255,26 @@ class ReviewTools:
                 _side_effect(self.score, change) for change in result.changes if change.automatic
             ],
             "bars_after": [bar_line(result.score, bar) for bar in bars],
+        }
+
+
+    def tool_check_lines(self, arguments: Document) -> Document:
+        """A dry run of a whole-song rewrite."""
+        from bass_transcriber.review.rewrite import read_rewrite
+
+        assert isinstance(self.score, NativeSongScore)
+        result = read_rewrite(self.score, [str(line) for line in arguments.get("lines", [])],
+                              new_id_prefix="new")
+        kinds = [change.kind for change in result.changes]
+        removed = [native.token(self.score, change.before) + " " +
+                   self.score.position(change.before.start)
+                   for change in result.changes if change.kind == "removed" and change.before]
+        return {
+            "unreadable_lines": list(result.rejected),
+            "notes_the_player_asked_for": list(result.protected),
+            "shortened": list(result.trimmed)[:MAX_NOTES],
+            "changes": {kind: kinds.count(kind) for kind in sorted(set(kinds))},
+            "removed": removed[:MAX_NOTES],
         }
 
 
@@ -422,7 +461,7 @@ def serve(tools: ReviewTools, log: Path | None) -> None:
                     "serverInfo": {"name": "bass-review", "version": "1.0.0"},
                 }
             elif method == "tools/list":
-                result = {"tools": tools_for(tools.score)}
+                result = {"tools": tools.descriptions}
             elif method == "tools/call":
                 params = message.get("params", {})
                 name, arguments = params.get("name", ""), params.get("arguments") or {}
@@ -463,9 +502,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--session", type=Path, required=True)
     parser.add_argument("--version", type=int, required=True)
     parser.add_argument("--log", type=Path)
+    parser.add_argument("--whole-song", action="store_true")
     args = parser.parse_args(argv)
     session = load_session(args.session)
-    serve(ReviewTools(session, args.version), args.log)
+    serve(ReviewTools(session, args.version, whole_song=args.whole_song), args.log)
 
 
 if __name__ == "__main__":

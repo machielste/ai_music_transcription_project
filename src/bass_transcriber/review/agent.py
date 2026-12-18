@@ -104,6 +104,7 @@ _TOOL_PROGRESS = {
     "audio_evidence": "Listening to the bass",
     "model_notes": "Comparing with the model's raw notes",
     "check_edits": "Checking the edits",
+    "check_lines": "Reading back the new bars",
 }
 
 
@@ -131,7 +132,7 @@ def revise(
         (job.folder / "prompt.md").write_text(prompt, encoding="utf-8")
         job.report("Asking Claude to revise the transcription")
         run = runner or partial(run_claude, schema=result_schema(score), cancelled=job.cancelled)
-        answer = run(job.folder, prompt, _tool_config(session, base_version, job.folder),
+        answer = run(job.folder, prompt, tool_config(session, base_version, job.folder),
                      job.report)
         job.check()
         write_json(job.folder / "answer.json", answer)
@@ -238,9 +239,9 @@ def build_prompt(session: Session, score: ReviewScore, version: int,
             f"Notes of version {version} from {_clock(start)} to {_clock(end)}, in detail:\n"
             "```\n" + notes_table(score, notes_between(score, start, end)) + "\n```"
         )
-    history = _history(session, version)
-    if history:
-        sections += ["## Earlier rounds (oldest first)", *history]
+    rounds = history(session, version)
+    if rounds:
+        sections += ["## Earlier rounds (oldest first)", *rounds]
     return "\n\n".join(sections) + "\n"
 
 
@@ -403,7 +404,7 @@ and * marks a pinned placement. The ids at the end list the same
 notes in the same order. Runs of empty bars share one line ("-")."""
 
 
-def _history(session: Session, version: int) -> list[str]:
+def history(session: Session, version: int) -> list[str]:
     lineage: list[int] = []
     current: int | None = version
     while current is not None and current > 1:
@@ -443,7 +444,8 @@ def _strip_nulls(edits: object) -> object:
     ]
 
 
-def _tool_config(session: Session, version: int, folder: Path) -> Document:
+def tool_config(session: Session, version: int, folder: Path, *,
+                whole_song: bool = False) -> Document:
     return {
         "mcpServers": {
             "review": {
@@ -453,15 +455,16 @@ def _tool_config(session: Session, version: int, folder: Path) -> Document:
                     "--session", str(session.root),
                     "--version", str(version),
                     "--log", str(folder / "tool-calls.jsonl"),
+                    *(["--whole-song"] if whole_song else []),
                 ],
             }
         }
     }
 
 
-def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progress, *,
+def run_claude(folder: Path, prompt: str, tools: Document, progress: Progress, *,
                schema: Document = RESULT_SCHEMA, cancelled: threading.Event | None = None,
-               ) -> Document:
+               timeout: float = TIMEOUT_SECONDS) -> Document:
     """Run headless Claude Code with only the review tools and return its structured answer.
 
     Claude gets text: the prompt and the tools' numbers. No audio or video is
@@ -472,7 +475,7 @@ def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progr
     if not executable:
         raise RuntimeError("Claude Code (claude) is not on PATH; install it and sign in")
     config = folder / "mcp.json"
-    write_json(config, tool_config)
+    write_json(config, tools)
     command = [
         executable, "-p",
         "--output-format", "stream-json", "--verbose",
@@ -496,7 +499,7 @@ def run_claude(folder: Path, prompt: str, tool_config: Document, progress: Progr
             command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
             text=True, encoding="utf-8", creationflags=NO_WINDOW,
         )
-        timer = threading.Timer(TIMEOUT_SECONDS, process.kill)
+        timer = threading.Timer(timeout, process.kill)
         timer.start()
         finished = threading.Event()
         if cancelled is not None:
@@ -570,4 +573,6 @@ def _describe_tool(block: Document) -> str | None:
             pass
     if name == "check_edits":
         text += f" ({len(arguments.get('edits', []))})"
+    elif name == "check_lines":
+        text += f" ({len(arguments.get('lines', []))})"
     return text

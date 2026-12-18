@@ -238,14 +238,18 @@ class NativeSongScore(ReviewScore):
                 raise ValueError("this song has no bars; give seconds" + (
                     ' or a beat such as "beat 17"' if self.grid.has_beats else ""))
             beat = self.grid.bar_start(int(match[1])) + float(match[2]) - 1
-            return self._nearby(max(0.0, self.grid.seconds_at(beat)), SNAP_SECONDS)
+            return self.snapped(self.grid.seconds_at(beat))
         if match := _BEAT_POSITION.fullmatch(text):
             if not self.grid.has_beats:
                 raise ValueError("this song has no beats; give seconds")
-            return self._nearby(max(0.0, self.grid.seconds_at(float(match[1]) - 1)), SNAP_SECONDS)
+            return self.snapped(self.grid.seconds_at(float(match[1]) - 1))
         if match := _SECONDS.fullmatch(text):
             return self._nearby(float(match[1]), SHOWN_SECONDS)
         raise ValueError(f"{value!r} is not a time; use seconds or a position such as \"b12:2.5\"")
+
+    def snapped(self, seconds: float) -> float:
+        """A musically computed time, on the exact attack or beat it stands for."""
+        return self._nearby(max(0.0, seconds), SNAP_SECONDS)
 
     def _nearby(self, seconds: float, distance: float) -> float:
         """The exact attack or beat that a rounded or musical time stands for."""

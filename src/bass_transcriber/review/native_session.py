@@ -44,7 +44,8 @@ from bass_transcriber.review.session import (
 
 # Sources whose notes are one transcribed line rather than an authored chart.
 TRANSCRIBED = ("transcription", "tonelib")
-_REPORT_FIELDS = ("mode", "runner", "model", "report", "uncertain", "inputs")
+_REPORT_FIELDS = ("mode", "runner", "model", "usage", "request", "report", "uncertain", "media",
+                  "missing", "inputs", "rejected_lines", "protected")
 
 
 class NativeSession(Session):

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from bass_transcriber.review.guidance import (
-    DEFAULT_GUIDANCE,
+    DEFAULTS,
     guidance_path,
     load_guidance,
     save_guidance,
@@ -47,7 +47,22 @@ def build_parser() -> argparse.ArgumentParser:
     revise.add_argument("song", type=Path)
     revise.add_argument("--version", type=int, required=True)
     revise.add_argument("--comments", nargs="*", help="comment ids (default: all pending)")
+    overhaul = commands.add_parser("overhaul", help="improve a whole .basstab song with AI")
+    ways = overhaul.add_subparsers(dest="action", required=True)
+    for action, text in (("run", "run Claude Code as a pass of its own"),
+                         ("prepare", "write a folder for an agent in another app")):
+        way = ways.add_parser(action, help=text)
+        way.add_argument("song", type=Path)
+        way.add_argument("--version", type=int, required=True)
+        way.add_argument("--request", default="", help="what you want for this song")
+        if action == "prepare":
+            way.add_argument("--video", type=Path, help="a local cover video")
+    ways.add_parser("publish", help="publish a prepared folder's edited score").add_argument(
+        "folder", type=Path)
+    ways.add_parser("inputs", help="what a Claude pass would be given").add_argument(
+        "song", type=Path)
     guidance = commands.add_parser("guidance", help="show or change the standing instructions")
+    guidance.add_argument("--mode", choices=tuple(DEFAULTS), default="review")
     steps = guidance.add_subparsers(dest="action", required=True)
     steps.add_parser("show")
     change = steps.add_parser("set")
@@ -77,17 +92,46 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _progress(message: str) -> None:
+    _emit({"event": "progress", "message": message})
+
+
+def _overhaul(args: argparse.Namespace) -> dict[str, Any]:
+    from bass_transcriber.review import whole_song
+    from bass_transcriber.review.native_session import NativeSession
+
+    if args.action == "publish":
+        result = whole_song.publish(args.folder)
+        return {"result": result, "status": NativeSession.load(args.folder.resolve().parents[1])
+                .status()}
+    if not args.song.is_file():
+        raise ValueError(f"song not found: {args.song}")
+    session = open_session(args.song)
+    if not isinstance(session, NativeSession):
+        raise ValueError("an overhaul needs a .basstab project; convert this song first")
+    if args.action == "inputs":
+        return {"inputs": whole_song.claude_inputs(session)}
+    if args.action == "prepare":
+        folder = whole_song.prepare(session, args.version, args.request, args.video)
+        return {"folder": str(folder)}
+    result = whole_song.overhaul(session, args.version, args.request, progress=_progress)
+    return {"event": "done", "result": result, "status": session.status()}
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "guidance":
             if args.action == "set":
-                save_guidance(args.text)
+                save_guidance(args.text, args.mode)
             elif args.action == "reset":
-                save_guidance("")
-            text, is_default = load_guidance()
+                save_guidance("", args.mode)
+            text, is_default = load_guidance(args.mode)
             _emit({"ok": True, "guidance": text, "is_default": is_default,
-                   "default": DEFAULT_GUIDANCE, "path": str(guidance_path())})
+                   "default": DEFAULTS[args.mode], "path": str(guidance_path(args.mode))})
+            return 0
+        if args.command == "overhaul":
+            _emit({"ok": True, **_overhaul(args)})
             return 0
         if args.command == "import":
             from bass_transcriber.review.importing import import_chart
@@ -115,9 +159,7 @@ def main(argv: list[str] | None = None) -> int:
             from bass_transcriber.review.agent import revise
 
             session = open_session(song, create=False)
-            result = revise(session, args.version, args.comments,
-                            progress=lambda message: _emit({"event": "progress",
-                                                            "message": message}))
+            result = revise(session, args.version, args.comments, progress=_progress)
             _emit({"ok": True, "event": "done", "result": result, "status": session.status()})
         elif args.command == "migrate":
             from bass_transcriber.review.importing import migrate_session
