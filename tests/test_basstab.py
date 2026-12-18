@@ -500,3 +500,64 @@ def test_generate_command_uses_a_fresh_run_folder(
     assert "song.basstab" in written
     assert not [name for name in written if name.endswith((".song", ".gp5"))]
     assert "Wrote 1 notes" in capsys.readouterr().out
+
+
+@needs_ffmpeg
+def test_an_edited_draft_becomes_a_new_project_each_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _clicks(tmp_path / "song.mp3", "-b:a", "192k")
+    monkeypatch.setattr(pipeline, "transcribe_bass",
+                        lambda *a, **k: [BassNote(33, 1.0, 1.4, "electric_bass")])
+    monkeypatch.setattr(pipeline, "detect_rhythm", lambda *a, **k: _human_grid(lead_in=0.6, bars=2))
+    result = pipeline.process_song(source, tmp_path / "out", generate_gp5=False)
+    first = pipeline.export_basstab_from_fingering_draft(result)
+    draft = json.loads(result.fingering_draft.read_text(encoding="utf-8"))
+    note = draft["notes"][0]
+    note["string"], note["fret"] = (4, 5) if note["string"] == 3 else (3, 0)
+    result.fingering_draft.write_text(json.dumps(draft), encoding="utf-8")
+    second = pipeline.export_basstab_from_fingering_draft(result)
+
+    assert (first.output.name, second.output.name) == ("song.basstab", "song 2.basstab")
+    assert first.project.score.notes[0].fret != second.project.score.notes[0].fret
+    # The first one may have been reviewed meanwhile, so it stays as it was.
+    assert read_basstab(first.output).score == first.project.score
+    assert not list((tmp_path / "out").glob("*.song"))
+
+
+def test_the_desktop_app_creates_a_project_from_the_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recording: Path,
+) -> None:
+    import tkinter as tk
+
+    from bass_transcriber import gui
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *text: shown.append(text))
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *text: shown.append(text))
+    legacy: list[object] = []
+    monkeypatch.setattr(gui, "export_gp5_from_fingering_draft", legacy.append)
+    try:
+        app = gui.TranscriberApp(root)
+        frame = root.winfo_children()[0]
+        cells = [(info["row"], info["column"]) for child in frame.winfo_children()
+                 if (info := child.grid_info())]
+        assert len(cells) == len(set(cells))
+        draft = _draft(tmp_path / "take.bass.fingering.json", _human_grid(),
+                       [ResolvedTabNote(28, 32, 64, 4, 0)])
+        result = pipeline.ProcessingResult(
+            tmp_path / "take.bass.gp5", 1, 93.7, tmp_path / "log.json",
+            source=recording, fingering_draft=draft)
+        for also_legacy in (False, True):
+            app._run_draft_export(result, also_legacy)
+            app._poll_events()
+        assert [title for title, _ in shown] == ["Tab Player project created"] * 2, shown
+        assert len(legacy) == 1 and "Also created take.bass.gp5" in shown[1][1]
+        assert (tmp_path / "take.basstab").is_file() and (tmp_path / "take 2.basstab").is_file()
+    finally:
+        root.destroy()

@@ -1,6 +1,8 @@
 # Bass Transcriber
 
-A local Python project for converting songs into synchronized bass tablature that can be opened in ToneLib Jam.
+A local Python project for converting songs into synchronized bass tablature. Its
+normal output is a self-contained `.basstab` project for the sibling Tab Player.
+GP5, MIDI and ToneLib Jam files remain available.
 
 The refined design and V1 scope are documented in [v1plan.md](v1plan.md).
 
@@ -121,10 +123,10 @@ uv run bass-transcriber --version
 ### ToneLib Jam project export
 
 Convert an existing generated GP5 and its source audio into a self-contained
-ToneLib `.song` project. Explorer jobs create `<song>.bass.song` automatically
-beside the GP5 and all existing artifacts in the run folder. The desktop GUI
-creates it when converting a fingering draft to GP5 and refreshes it when
-re-exporting the draft. Open the `.song` directly in ToneLib: its backing audio is
+ToneLib `.song` project. `generate --tonelib` creates `<song>.bass.song` beside the
+GP5. The desktop GUI creates both from a fingering draft when **Also create GP5 and
+ToneLib files from the draft** is ticked, and refreshes them when re-exporting the
+draft. Open the `.song` directly in ToneLib: its backing audio is
 already embedded, with MIDI bass muted and backing audio enabled.
 
 If double-clicking another project leaves ToneLib showing the previous song,
@@ -159,9 +161,10 @@ The standalone converter never overwrites existing output files. Desktop draft
 re-exports replace the companion project to keep it synchronized with the GP5.
 API callers can request the companion with `process_song(..., generate_tonelib=True)`.
 
-### Tab Player projects (opt-in)
+### Tab Player projects
 
-Turn a recording into a `.basstab` project in a new folder under `outputs`:
+This is what the desktop app, the Explorer menu and `generate` create. Turn a
+recording into a `.basstab` project in a new folder under `outputs`:
 
 ```powershell
 uv run bass-transcriber generate "song.flac" --strings 5 --fingering-profile combined
@@ -191,8 +194,22 @@ Notes are stored in seconds and keep the timing of each detected beat. GP5 and
 ToneLib store one whole-number tempo per bar, so the same note can differ by a
 few hundredths of a second between the two. The format is described in
 [`docs/basstab-format.md`](docs/basstab-format.md). It can hold ghost notes, slap,
-pop, slides and other techniques, but transcriptions do not contain any yet.
-Review, the GUI and the Explorer menu still use ToneLib `.song` projects.
+pop, slides and other techniques, but transcriptions do not contain any yet; add
+them by reviewing the song.
+
+**Other formats hold less.** GP5, MIDI and ToneLib files are written from a run's
+draft or notes. They do not include techniques, slides or anything changed in a
+review, GP5 and ToneLib even out the beats within a bar, and MIDI has no strings or
+frets. To share a reviewed song, save the version as a `.basstab` from the player or
+with `review export`.
+
+**Back up** a `.basstab` together with the `.basstab.review` folder beside it. Songs
+edited from other formats live in the player's `.data/projects`; see its README.
+
+**To go back to ToneLib output**, use `generate --tonelib`, tick **Also create GP5
+and ToneLib files** in the desktop app, or run
+`python -m bass_transcriber.shell_job ... --mode tonelib_only`. Existing `.song` files
+keep working in both programs.
 
 `uv run python scripts/basstab_demo.py <folder>` generates a 50-second project,
 music included, that shows every technique and a list of what to look for.
@@ -212,20 +229,19 @@ the Python installer directly can update an isolated registry view that Explorer
 does not use, even when the command succeeds and registry checks pass.
 
 Right-click an MP3, WAV, FLAC, OGG, or M4A file, or a folder containing music,
-and choose **Generate bass tablature → ToneLib Only** or **Debug**. Then choose
+and choose **Generate bass tablature → Tab Player** or **Debug**. Then choose
 the entry for your string count and fingering style, for example
 **5-string (BEADG) - Combined**. Each output mode offers **Balanced**,
 **Punish open strings**, and **Combined** for both tunings. Generation starts
 immediately in a progress window. The string count is included in each entry to
 keep the cascade within Explorer's menu-entry limit.
 
-**ToneLib Only** keeps the ToneLib `.song` with the original recording embedded as
-backing audio, plus an isolated bass listening copy named `<song>.bass.stem.mp3`
+**Tab Player** keeps `<song>.basstab` with the original recording embedded, plus an
+isolated bass listening copy named `<song>.bass.stem.mp3`
 (192 kbps stereo, approximately 7 MB for five minutes). Open the MP3 separately
 to listen to the isolated bass. Intermediate files, including the lossless stem,
 are generated in temporary storage and removed afterward.
-**Debug** keeps all the current outputs: GP5, ToneLib `.song`, editable fingering
-JSON, raw notes, the separated bass stem, diagnostics, and a copy of the original
+**Debug** keeps everything: `<song>.basstab`, GP5, editable fingering JSON, raw notes, the separated bass stem, diagnostics, and a copy of the original
 music file. Each processing run gets one folder inside this repository's `outputs`
 directory, named after the selected file or folder, for example
 `outputs/song.4-string.balanced/` or `outputs/Album.4-string.balanced/`.
@@ -237,14 +253,16 @@ at a time. Tracks directly inside the selected folder are saved together in the
 run folder. Nested music collections are grouped in matching subfolders, preserving
 the original directory structure within that one top-level run folder. Tracks with
 the same filename stem but different formats retain their extensions in the output
-names (for example, `song.mp3.bass.song` and `song.wav.bass.song`). Existing outputs
+names (for example, `song.mp3.basstab` and `song.wav.basstab`). Existing outputs
 inside the selected tree are skipped. The progress window shows the
 current song and overall progress. A failed song does not stop the remaining songs;
 the final summary lists failures. Failed folder-run tracks keep a separate
 `track.error.txt` in their collection folder; single-file runs use `error.txt`.
 **Debug** also retains any intermediate files and diagnostics.
 
-Run the installation command again after updating to refresh an existing menu.
+Run the installation command again after updating to refresh an existing menu. A
+menu installed before **Tab Player** existed shows **ToneLib Only** instead; its
+entries keep working and still create a ToneLib `.song`.
 
 On Windows 11 this registry-based menu is in the classic menu, usually reached
 through **Show more options**. Direct integration into the newer menu requires a
@@ -282,8 +300,9 @@ background and writes an editable `<song>.bass.fingering.json`, a reusable
 `<song>.bass.raw.notes.json` model artifact, and a machine-readable
 `<song>.bass.debug.json` diagnostic log into the selected folder. Open the draft
 in your associated JSON editor, change only the desired `string` and `fret`
-values, then choose **Validate and convert to GP5**. Invalid or physically
-impossible edits are rejected before the existing GP5 is replaced.
+values, then choose **Validate and create Tab Player project**. Invalid or physically
+impossible edits are rejected. An earlier project is never replaced, because it may
+have been reviewed: the next one is called `song 2.basstab`.
 
 The debug log is retained on both successful and failed runs and includes
 the unfiltered MuScriptor event stream, per-chunk summaries, warnings, stage

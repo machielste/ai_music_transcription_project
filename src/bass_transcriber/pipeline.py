@@ -12,7 +12,7 @@ from pathlib import Path
 import soundfile  # type: ignore[import-untyped]
 
 from bass_transcriber.debug import DebugRun, analyze_audio_file
-from bass_transcriber.export.basstab import export_draft, prepare_recording
+from bass_transcriber.export.basstab import BasstabExport, export_draft, prepare_recording
 from bass_transcriber.export.fingering_json import (
     read_fingering_json,
     write_fingering_json,
@@ -593,6 +593,26 @@ def export_gp5_from_fingering_draft(result: ProcessingResult) -> GP5ExportResult
         document.dropped_pitches,
         document.pruned_chords,
     )
+
+
+def export_basstab_from_fingering_draft(result: ProcessingResult) -> BasstabExport:
+    """Validate the current on-disk draft and write it as a new Tab Player project.
+
+    An earlier export may have been reviewed, so it is never replaced: the next
+    one is called ``song 2.basstab``.
+    """
+    if result.fingering_draft is None:
+        raise ValueError("processing result does not have a fingering draft")
+    audio = result.copied_source or result.source
+    if audio is None:
+        raise ValueError("a Tab Player project requires the original audio")
+    first = result.basstab or basstab_path_for(audio, result.output.parent)
+    output, number = first, 2
+    while output.exists():
+        output, number = first.with_stem(f"{first.stem} {number}"), number + 1
+    with tempfile.TemporaryDirectory(prefix="bass-transcriber-basstab-") as temporary:
+        recording = prepare_recording(audio, Path(temporary))
+        return export_draft(result.fingering_draft, recording, output)
 
 
 def _export_tonelib_for_result(result: ProcessingResult) -> None:

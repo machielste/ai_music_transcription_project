@@ -201,7 +201,7 @@ def test_recursive_folder_exports_preserve_collections_and_self_contained_projec
     monkeypatch.setattr(pipeline, "detect_rhythm", lambda *a, **k: grid)
     output = tmp_path / "outputs"
     events: Queue[tuple[str, object]] = Queue()
-    run_job(source, output, 4, "balanced", events, mode=mode)
+    run_job(source, output, 4, "balanced", events, mode=mode, tonelib=mode == "debug")
     messages = [events.get_nowait() for _ in range(events.qsize())]
     assert messages[-1][0] == "done", messages[-1]
     assert "Completed 4/4 music files" in messages[-1][1]

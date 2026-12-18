@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from bass_transcriber.export.basstab import BasstabExport
 from bass_transcriber.fingering_debug import (
     FingeringDebugSession,
     start_fingering_debugger,
@@ -20,6 +21,7 @@ from bass_transcriber.output_folders import create_run_folder
 from bass_transcriber.pipeline import (
     ProcessingResult,
     debug_path_for,
+    export_basstab_from_fingering_draft,
     export_gp5_from_fingering_draft,
     process_song,
     rewrite_fingering_draft,
@@ -59,6 +61,7 @@ class TranscriberApp:
         self.separate_bass = tk.BooleanVar(value=True)
         self.merge_sustained_retriggers = tk.BooleanVar(value=True)
         self.five_string = tk.BooleanVar(value=False)
+        self.legacy_exports = tk.BooleanVar(value=False)
         self.fingering_style = tk.StringVar(value="Balanced (recommended)")
         self.status = tk.StringVar(value="Select a music file and output folder.")
         self.progress = tk.DoubleVar(value=0.0)
@@ -143,25 +146,31 @@ class TranscriberApp:
             variable=self.five_string,
         ).grid(row=7, column=0, columnspan=3, sticky="w", pady=(4, 8))
 
+        ttk.Checkbutton(
+            frame,
+            text="Also create GP5 and ToneLib files from the draft",
+            variable=self.legacy_exports,
+        ).grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 8))
+
         ttk.Label(frame, text="Selected fingering style").grid(
-            row=8, column=0, sticky="w", pady=6
+            row=9, column=0, sticky="w", pady=6
         )
         ttk.Combobox(
             frame,
             textvariable=self.fingering_style,
             values=tuple(_FINGERING_OPTIONS),
             state="readonly",
-        ).grid(row=8, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=6)
+        ).grid(row=9, column=1, columnspan=2, sticky="ew", padx=(10, 0), pady=6)
 
         ttk.Progressbar(
             frame,
             variable=self.progress,
             maximum=100.0,
             mode="determinate",
-        ).grid(row=9, column=0, columnspan=3, sticky="ew", pady=8)
+        ).grid(row=10, column=0, columnspan=3, sticky="ew", pady=8)
 
         ttk.Label(frame, textvariable=self.status, wraplength=620).grid(
-            row=10, column=0, columnspan=3, sticky="w", pady=6
+            row=11, column=0, columnspan=3, sticky="w", pady=6
         )
 
         self.process_button = ttk.Button(
@@ -169,7 +178,7 @@ class TranscriberApp:
             text="Generate fingering draft",
             command=self._start_processing,
         )
-        self.process_button.grid(row=11, column=0, sticky="ew", padx=(0, 5), pady=(14, 0))
+        self.process_button.grid(row=12, column=0, sticky="ew", padx=(0, 5), pady=(14, 0))
 
         self.compare_button = ttk.Button(
             frame,
@@ -177,7 +186,7 @@ class TranscriberApp:
             command=self._open_fingering_comparison,
             state="disabled",
         )
-        self.compare_button.grid(row=11, column=1, sticky="ew", padx=5, pady=(14, 0))
+        self.compare_button.grid(row=12, column=1, sticky="ew", padx=5, pady=(14, 0))
 
         self.apply_fingering_button = ttk.Button(
             frame,
@@ -186,7 +195,7 @@ class TranscriberApp:
             state="disabled",
         )
         self.apply_fingering_button.grid(
-            row=11, column=2, sticky="ew", padx=(5, 0), pady=(14, 0)
+            row=12, column=2, sticky="ew", padx=(5, 0), pady=(14, 0)
         )
 
         self.open_draft_button = ttk.Button(
@@ -196,17 +205,17 @@ class TranscriberApp:
             state="disabled",
         )
         self.open_draft_button.grid(
-            row=12, column=0, columnspan=2, sticky="ew", padx=(0, 5), pady=(8, 0)
+            row=13, column=0, columnspan=2, sticky="ew", padx=(0, 5), pady=(8, 0)
         )
 
         self.export_button = ttk.Button(
             frame,
-            text="Validate and convert to GP5",
+            text="Validate and create Tab Player project",
             command=self._start_draft_export,
             state="disabled",
         )
         self.export_button.grid(
-            row=12, column=2, sticky="ew", padx=(5, 0), pady=(8, 0)
+            row=13, column=2, sticky="ew", padx=(5, 0), pady=(8, 0)
         )
 
         self.raw_notes_input.trace_add("write", self._raw_notes_selection_changed)
@@ -374,7 +383,7 @@ class TranscriberApp:
         if result is None or result.fingering_draft is None:
             messagebox.showerror(
                 "No fingering draft",
-                "Generate a fingering draft before converting it to GP5.",
+                "Generate a fingering draft before creating a project from it.",
             )
             return
         if not result.fingering_draft.is_file():
@@ -383,7 +392,8 @@ class TranscriberApp:
                 f"The draft no longer exists:\n{result.fingering_draft}",
             )
             return
-        if result.output.exists() and not messagebox.askyesno(
+        legacy = self.legacy_exports.get()
+        if legacy and result.output.exists() and not messagebox.askyesno(
             "Replace existing GP5?",
             f"Replace {result.output.name} with the current fingering draft?",
         ):
@@ -392,7 +402,7 @@ class TranscriberApp:
         self.status.set(f"Validating {result.fingering_draft.name}…")
         threading.Thread(
             target=self._run_draft_export,
-            args=(result,),
+            args=(result, legacy),
             daemon=True,
         ).start()
 
@@ -415,13 +425,15 @@ class TranscriberApp:
                 )
             )
 
-    def _run_draft_export(self, result: ProcessingResult) -> None:
+    def _run_draft_export(self, result: ProcessingResult, legacy: bool = False) -> None:
         try:
-            export_result = export_gp5_from_fingering_draft(result)
+            exported = export_basstab_from_fingering_draft(result)
+            if legacy:
+                export_gp5_from_fingering_draft(result)
         except Exception as error:  # The UI must report backend failures cleanly.
             self.events.put(("draft_export_error", str(error)))
         else:
-            self.events.put(("draft_export_done", (result, export_result.exported_note_count)))
+            self.events.put(("draft_export_done", (result, exported, legacy)))
 
     def _set_action_buttons_enabled(self, enabled: bool) -> None:
         state = ["!disabled"] if enabled else ["disabled"]
@@ -513,7 +525,8 @@ class TranscriberApp:
                         ),
                         f"Created editable draft {result.fingering_draft.name}\n"
                         f"{result.note_count} notes · {result.bpm:.3f} BPM\n"
-                        "Edit the JSON if needed, then choose Validate and convert to GP5.\n"
+                        "Edit the JSON if needed, then choose Validate and create Tab Player "
+                        "project.\n"
                         f"Debug log: {result.debug_log.name}"
                         + (
                             f"\nRaw model output: {result.raw_notes.name}"
@@ -566,21 +579,24 @@ class TranscriberApp:
                 elif event == "draft_export_done":
                     if not (
                         isinstance(payload, tuple)
-                        and len(payload) == 2
+                        and len(payload) == 3
                         and isinstance(payload[0], ProcessingResult)
-                        and isinstance(payload[1], int)
+                        and isinstance(payload[1], BasstabExport)
                     ):
                         raise TypeError("unexpected draft export result")
-                    result, note_count = payload
+                    result, exported, legacy = payload
                     self._set_action_buttons_enabled(True)
                     self.progress.set(100.0)
-                    self.status.set(f"Created GP5 and ToneLib project: {result.output.parent}")
+                    self.status.set(f"Created {exported.output}")
                     messagebox.showinfo(
-                        "GP5 export complete",
+                        "Tab Player project created",
                         f"Validated {result.fingering_draft.name} and created "
-                        f"{result.output.name}.\nExported {note_count} notes."
-                        + (f"\nCreated {result.tonelib_song.name} with embedded backing audio."
-                           if result.tonelib_song else ""),
+                        f"{exported.output.name} with {len(exported.project.score.notes)} notes "
+                        "and the recording."
+                        + (f"\nAlso created {result.output.name}" if legacy else "")
+                        + (f" and {result.tonelib_song.name}."
+                           if legacy and result.tonelib_song else "")
+                        + "".join(f"\n\n{warning}" for warning in exported.warnings),
                     )
                 elif event == "draft_export_error":
                     self._set_action_buttons_enabled(True)

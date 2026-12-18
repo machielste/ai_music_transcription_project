@@ -3,7 +3,8 @@
 ## Project and entry points
 
 This project converts recordings into synchronized four- or five-string bass
-tablature and self-contained ToneLib Jam projects. Read `README.md` for current
+tablature: self-contained `.basstab` projects for the Tab Player, and optionally
+GP5, MIDI and ToneLib Jam projects. Read `README.md` for current
 behavior and `KNOWN_ISSUES.md` for observed limitations and deferred fixes.
 `v1plan.md` is historical design context; check the current implementation before
 treating its scope as a requirement.
@@ -51,10 +52,14 @@ For menu changes:
 1. Update `context_menu.py` and its tests.
 2. Install through the PowerShell wrapper.
 3. Check the actual Explorer menu on a supported music file or music folder.
-   Verify both ToneLib Only and Debug, both string counts, and all three styles.
+   Verify both Tab Player and Debug, both string counts, and all three styles.
    Inspect the choices without accidentally starting transcription.
 4. Report a visible fix only after checking the UI or receiving user confirmation.
    Treat unit tests and host registry checks as supporting evidence.
+
+`--mode tonelib_only` has no menu entry any more but must keep working: menus that
+were installed earlier still call it. Install a changed menu only from the branch
+the user will keep checked out, because its commands run this working tree.
 
 The current menu has six labelled choices directly under each output mode, such
 as `5-string (BEADG) - Combined`. Its cascade contains 14 entries including
@@ -78,6 +83,9 @@ substitute for checking the registration context.
 - Balanced, Punish open strings (`avoid_open`), and Combined are supported for
   both tunings. Combined retains the five-string penalty for B-string positions
   at fret 5 and above. It is a soft penalty, not a ban on necessary placements.
+- In native scores a string is the player's lane, 0 for the lowest string, and times
+  are seconds on the recording. Convert Guitar Pro numbering once, at the boundary.
+  Untouched notes keep their exact times through every edit.
 - ToneLib audio archive IDs must match `_audio_entry_name(audio.name)`, including
   filename extension and case. Do not substitute random IDs or content hashes.
   The proprietary format is inferred; verify compatibility-sensitive changes in

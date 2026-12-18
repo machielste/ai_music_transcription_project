@@ -20,7 +20,10 @@ PROFILES = {
     "avoid_open": "Punish open strings",
     "combined": "Combined",
 }
-OUTPUT_MODES = {"tonelib_only": "ToneLib Only", "debug": "Debug"}
+OUTPUT_MODES = {"tab_player": "Tab Player", "debug": "Debug"}
+# Menus installed before the Tab Player mode existed still ask for this one.
+LEGACY_MODES = {"tonelib_only": "ToneLib Only"}
+JOB_MODES = {**OUTPUT_MODES, **LEGACY_MODES}
 
 
 def _menu_roots() -> list[str]:
@@ -94,7 +97,7 @@ def remove_menu() -> None:
     delete_tree(rf"Software\Classes\*\shell\{MENU_KEY}")
     for name in (COMMANDS_KEY, f"{COMMANDS_KEY}.4", f"{COMMANDS_KEY}.5"):
         delete_tree(rf"Software\Classes\{name}")
-    for mode in OUTPUT_MODES:
+    for mode in JOB_MODES:
         for name in (
             f"{COMMANDS_KEY}.{mode}",
             f"{COMMANDS_KEY}.{mode}.4",

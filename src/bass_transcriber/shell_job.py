@@ -17,7 +17,7 @@ from pathlib import Path
 from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 
-from bass_transcriber.context_menu import AUDIO_EXTENSIONS, OUTPUT_MODES, PROFILES
+from bass_transcriber.context_menu import AUDIO_EXTENSIONS, JOB_MODES, PROFILES
 from bass_transcriber.output_folders import create_run_folder
 
 
@@ -90,14 +90,16 @@ def _generate_song(
     mode: str,
     progress: Callable[[float, str], None],
     output_stem: str,
+    tonelib: bool = False,
 ) -> str:
+    """Generate one song. Debug keeps everything; the other modes keep the project and a stem."""
     # Load the backend after the window is visible, inside the worker.
     from bass_transcriber.pipeline import process_song
 
     workspace = (
-        tempfile.TemporaryDirectory(prefix="bass-transcriber-tonelib-only-")
-        if mode == "tonelib_only"
-        else nullcontext(str(destination))
+        nullcontext(str(destination))
+        if mode == "debug"
+        else tempfile.TemporaryDirectory(prefix="bass-transcriber-compact-")
     )
     with workspace as work:
         result = process_song(
@@ -108,30 +110,31 @@ def _generate_song(
             fingering_profile=profile,
             merge_sustained_retriggers=True,
             separate_bass=True,
-            generate_gp5=True,
-            generate_tonelib=True,
+            generate_gp5=mode != "tab_player" or tonelib,
+            generate_tonelib=mode == "tonelib_only" or tonelib,
+            generate_basstab=mode != "tonelib_only",
             output_stem=output_stem,
             progress=progress,
         )
-        if mode == "tonelib_only":
-            if result.tonelib_song is None or not result.tonelib_song.is_file():
-                raise RuntimeError("Processing did not create a ToneLib project")
+        if mode != "debug":
+            name = "ToneLib" if mode == "tonelib_only" else "Tab Player"
+            project = result.tonelib_song if mode == "tonelib_only" else result.basstab
+            if project is None or not project.is_file():
+                raise RuntimeError(f"Processing did not create a {name} project")
             if result.bass_stem is None or not result.bass_stem.is_file():
                 raise RuntimeError("Processing did not create a separated bass stem")
             progress(1.0, "Encoding isolated bass as MP3")
             encoded_stem = Path(work) / f"{output_stem}.bass.stem.mp3"
             _encode_bass_stem_mp3(result.bass_stem, encoded_stem)
-            final_song = destination / result.tonelib_song.name
-            with final_song.open("xb") as output, result.tonelib_song.open("rb") as song:
-                shutil.copyfileobj(song, output)
-            final_stem = destination / encoded_stem.name
-            with final_stem.open("xb") as output, encoded_stem.open("rb") as stem:
-                shutil.copyfileobj(stem, output)
-            created = f"Created {final_song.name}\nCreated {final_stem.name}\n"
+            kept = [project, encoded_stem]
+            if tonelib and mode == "tab_player" and result.tonelib_song:
+                kept.append(result.tonelib_song)
+            for file in kept:
+                with (destination / file.name).open("xb") as output, file.open("rb") as content:
+                    shutil.copyfileobj(content, output)
         else:
-            created = f"Created {result.output.name}\n"
-            if result.tonelib_song:
-                created += f"Created {result.tonelib_song.name}\n"
+            kept = [file for file in (result.basstab, result.output, result.tonelib_song) if file]
+        created = "".join(f"Created {file.name}\n" for file in kept)
         return (
             created
             + f"{result.note_count} notes · {result.bpm:.3f} BPM"
@@ -163,10 +166,11 @@ def run_job(
     report: queue.Queue[tuple[str, object]],
     *,
     mode: str = "debug",
+    tonelib: bool = False,
 ) -> None:
     """Process a file or a folder sequentially, continuing after individual failures."""
     try:
-        if mode not in OUTPUT_MODES:
+        if mode not in JOB_MODES:
             raise ValueError(f"Unknown output mode: {mode}")
         sources = _music_files(source, output_root)
         batch = source.is_dir()
@@ -201,6 +205,7 @@ def run_job(
                 mode,
                 progress,
                 stems[audio],
+                tonelib,
             )
         except Exception as error:
             failed = True
@@ -225,7 +230,8 @@ def main() -> int:
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--strings", type=int, choices=(4, 5), required=True)
     parser.add_argument("--fingering-profile", choices=PROFILES, required=True)
-    parser.add_argument("--mode", choices=OUTPUT_MODES, default="debug")
+    parser.add_argument("--mode", choices=JOB_MODES, default="debug")
+    parser.add_argument("--tonelib", action="store_true", help="also write a ToneLib project")
     args = parser.parse_args()
     root = tk.Tk()
     root.title("Bass Transcriber — generating tablature")
@@ -234,7 +240,7 @@ def main() -> int:
     ttk.Label(
         frame,
         text=f"{args.audio.name}\n{args.strings}-string bass · {PROFILES[args.fingering_profile]}"
-        f" · {OUTPUT_MODES[args.mode]}",
+        f" · {JOB_MODES[args.mode]}",
     ).pack(anchor="w")
     status = tk.StringVar(value="Starting…")
     ttk.Label(frame, textvariable=status, wraplength=600).pack(anchor="w", pady=12)
@@ -299,7 +305,7 @@ def main() -> int:
     threading.Thread(
         target=run_job,
         args=(args.audio.resolve(), args.output_root, args.strings, args.fingering_profile, report),
-        kwargs={"mode": args.mode},
+        kwargs={"mode": args.mode, "tonelib": args.tonelib},
         daemon=True,
     ).start()
     root.mainloop()

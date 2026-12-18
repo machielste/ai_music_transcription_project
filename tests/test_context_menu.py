@@ -6,7 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from bass_transcriber.context_menu import AUDIO_EXTENSIONS, OUTPUT_MODES, PROFILES, menu_entries
+from bass_transcriber.context_menu import (
+    AUDIO_EXTENSIONS,
+    JOB_MODES,
+    OUTPUT_MODES,
+    PROFILES,
+    menu_entries,
+)
 from bass_transcriber.gui import _FINGERING_OPTIONS
 from bass_transcriber.output_folders import create_run_folder
 from bass_transcriber.shell_job import _encode_bass_stem_mp3, run_job
@@ -19,6 +25,16 @@ def mock_mp3_encoder(monkeypatch: pytest.MonkeyPatch) -> None:
         output.write_bytes(b"MP3:" + source.read_bytes())
 
     monkeypatch.setattr("bass_transcriber.shell_job._encode_bass_stem_mp3", encode)
+
+
+def _projects(mode: str, project: Path) -> dict[str, Path | None]:
+    """Where the pipeline reports a project: ToneLib only for menus installed earlier."""
+    legacy = mode == "tonelib_only"
+    return {"tonelib_song": project if legacy else None, "basstab": None if legacy else project}
+
+
+def _suffix(mode: str) -> str:
+    return ".bass.song" if mode == "tonelib_only" else ".basstab"
 
 
 def test_folder_reservations_preserve_previous_and_concurrent_results(tmp_path: Path) -> None:
@@ -119,7 +135,8 @@ def test_shell_job_generates_gp5_with_selected_settings(
             note_count=10,
             bpm=120.0,
             warnings=(),
-            tonelib_song=destination / "song.bass.song",
+            tonelib_song=None,
+            basstab=destination / "song.basstab",
         )
 
     monkeypatch.setattr("bass_transcriber.pipeline.process_song", process)
@@ -131,7 +148,8 @@ def test_shell_job_generates_gp5_with_selected_settings(
     assert calls[0][2]["fingering_profile"] == profile
     assert calls[0][2]["generate_gp5"] is True
     assert calls[0][2]["copy_source"] is True
-    assert calls[0][2]["generate_tonelib"] is True
+    assert calls[0][2]["generate_basstab"] is True
+    assert calls[0][2]["generate_tonelib"] is False  # No second library entry by default.
     assert calls[0][2]["separate_bass"] is True
     assert [events.get_nowait()[0] for _ in range(events.qsize())] == ["folder", "done"]
 
@@ -155,7 +173,7 @@ def test_shell_job_failure_is_visible_and_retained(
     assert events.get_nowait() == ("error", "RuntimeError: Model unavailable")
 
 
-@pytest.mark.parametrize("mode", ["tonelib_only", "debug"])
+@pytest.mark.parametrize("mode", ["tab_player", "tonelib_only", "debug"])
 def test_output_modes_keep_requested_artifacts_and_remove_temporary_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -169,7 +187,10 @@ def test_output_modes_keep_requested_artifacts_and_remove_temporary_workspace(
     def process(audio: Path, destination: Path, **settings: object) -> SimpleNamespace:
         workspaces.append(destination)
         assert settings["copy_source"] is (mode == "debug")
-        song = destination / "song.bass.song"
+        assert settings["generate_gp5"] is (mode != "tab_player")
+        assert settings["generate_tonelib"] is (mode == "tonelib_only")
+        assert settings["generate_basstab"] is (mode != "tonelib_only")
+        song = destination / f"song{_suffix(mode)}"
         song.write_bytes(b"self-contained project")
         gp5 = destination / "song.bass.gp5"
         gp5.touch()
@@ -182,7 +203,7 @@ def test_output_modes_keep_requested_artifacts_and_remove_temporary_workspace(
             (destination / audio.name).write_bytes(audio.read_bytes())
         return SimpleNamespace(
             output=gp5,
-            tonelib_song=song,
+            **_projects(mode, song),
             bass_stem=bass_stem,
             note_count=10,
             bpm=120.0,
@@ -194,10 +215,10 @@ def test_output_modes_keep_requested_artifacts_and_remove_temporary_workspace(
     run_job(source, tmp_path / "outputs", 4, "balanced", events, mode=mode)
     event, folder = events.get_nowait()
     assert event == "folder" and isinstance(folder, Path)
-    assert (folder / "song.bass.song").read_bytes() == b"self-contained project"
-    if mode == "tonelib_only":
+    assert (folder / f"song{_suffix(mode)}").read_bytes() == b"self-contained project"
+    if mode != "debug":
         assert {path.name for path in folder.iterdir()} == {
-            "song.bass.song", "song.bass.stem.mp3",
+            f"song{_suffix(mode)}", "song.bass.stem.mp3",
         }
         assert (folder / "song.bass.stem.mp3").read_bytes() == b"MP3:isolated bass"
         assert not workspaces[0].exists()
@@ -210,15 +231,44 @@ def test_output_modes_keep_requested_artifacts_and_remove_temporary_workspace(
         assert (folder / "song.bass.stem.wav").read_bytes() == b"isolated bass"
         assert not (folder / "song.bass.stem.mp3").exists()
     assert source.read_bytes() == b"original music"
-    if mode == "tonelib_only":
+    if mode != "debug":
         assert events.get_nowait() == ("progress", (1.0, "Encoding isolated bass as MP3"))
     event, summary = events.get_nowait()
     assert event == "done" and "Test warning" in summary
     assert ("Created song.bass.gp5" in summary) is (mode == "debug")
-    assert ("Created song.bass.stem.mp3" in summary) is (mode == "tonelib_only")
+    assert ("Created song.bass.stem.mp3" in summary) is (mode != "debug")
+    assert f"Created song{_suffix(mode)}" in summary
 
 
-@pytest.mark.parametrize("mode", ["tonelib_only", "debug"])
+def test_a_tab_player_job_can_add_a_tonelib_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_mp3_encoder: None,
+) -> None:
+    source = tmp_path / "song.mp3"
+    source.touch()
+
+    def process(audio: Path, destination: Path, **settings: object) -> SimpleNamespace:
+        assert settings["generate_gp5"] and settings["generate_tonelib"]
+        files = {"basstab": destination / "song.basstab",
+                 "tonelib_song": destination / "song.bass.song",
+                 "bass_stem": destination / "song.bass.stem.wav"}
+        for file in files.values():
+            file.touch()
+        return SimpleNamespace(output=destination / "song.bass.gp5", note_count=1, bpm=90.0,
+                               warnings=(), **files)
+
+    monkeypatch.setattr("bass_transcriber.pipeline.process_song", process)
+    events: Queue[tuple[str, object]] = Queue()
+    run_job(source, tmp_path / "outputs", 4, "balanced", events, mode="tab_player", tonelib=True)
+    _, folder = events.get_nowait()
+    assert {path.name for path in folder.iterdir()} == {  # type: ignore[attr-defined]
+        "song.basstab", "song.bass.song", "song.bass.stem.mp3"}
+
+
+def test_menus_installed_earlier_keep_working() -> None:
+    assert "tonelib_only" in JOB_MODES and "tonelib_only" not in OUTPUT_MODES
+
+
+@pytest.mark.parametrize("mode", ["tab_player", "tonelib_only", "debug"])
 def test_folder_job_filters_files_reports_overall_progress_and_continues_after_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -245,13 +295,13 @@ def test_folder_job_filters_files_reports_overall_progress_and_continues_after_f
         (destination / f"{stem}.debug.json").touch()
         if audio.name == "A.FLAC":
             raise RuntimeError("Bad audio")
-        song = destination / f"{stem}.bass.song"
+        song = destination / f"{stem}{_suffix(mode)}"
         song.write_bytes(audio.name.encode())
         bass_stem = destination / f"{stem}.bass.stem.wav"
         bass_stem.write_bytes(audio.name.encode())
         return SimpleNamespace(
             output=destination / f"{audio.stem}.bass.gp5",
-            tonelib_song=song,
+            **_projects(mode, song),
             bass_stem=bass_stem,
             note_count=10,
             bpm=120.0,
@@ -265,10 +315,11 @@ def test_folder_job_filters_files_reports_overall_progress_and_continues_after_f
     run_folder = output / "Music folder.5-string.avoid_open"
     assert list(output.iterdir()) == [run_folder]
     assert (run_folder / "A.error.txt").read_text() == ("RuntimeError: Bad audio")
-    assert (run_folder / "B.mp3.bass.song").read_bytes() == b"B.mp3"
-    assert (run_folder / "B.wav.bass.song").read_bytes() == b"B.wav"
-    assert (run_folder / "nested" / "skip.bass.song").read_bytes() == b"skip.mp3"
-    if mode == "tonelib_only":
+    suffix = _suffix(mode)
+    assert (run_folder / f"B.mp3{suffix}").read_bytes() == b"B.mp3"
+    assert (run_folder / f"B.wav{suffix}").read_bytes() == b"B.wav"
+    assert (run_folder / "nested" / f"skip{suffix}").read_bytes() == b"skip.mp3"
+    if mode != "debug":
         for stem in ("B.mp3", "B.wav", "nested/skip"):
             assert (run_folder / f"{stem}.bass.stem.mp3").is_file()
         assert all(not work.exists() for work in workspaces)
@@ -288,10 +339,10 @@ def test_folder_job_filters_files_reports_overall_progress_and_continues_after_f
     assert "Completed 3/4 music files" in summary
     assert "A.FLAC\nRuntimeError: Bad audio" in summary
     assert "B.wav\n" in summary
-    assert "Created B.wav.bass.song" in summary
+    assert f"Created B.wav{suffix}" in summary
 
 
-@pytest.mark.parametrize("mode", ["tonelib_only", "debug"])
+@pytest.mark.parametrize("mode", ["tab_player", "tonelib_only", "debug"])
 def test_recursive_collections_repeat_in_one_run_folder_and_skip_existing_outputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -317,7 +368,7 @@ def test_recursive_collections_repeat_in_one_run_folder_and_skip_existing_output
     def process(audio: Path, destination: Path, **settings: object) -> SimpleNamespace:
         calls.append(audio.relative_to(source))
         stem = settings["output_stem"]
-        song = destination / f"{stem}.bass.song"
+        song = destination / f"{stem}{_suffix(mode)}"
         song.write_bytes(audio.read_bytes())
         bass_stem = destination / f"{stem}.bass.stem.wav"
         bass_stem.write_bytes(audio.read_bytes())
@@ -326,7 +377,7 @@ def test_recursive_collections_repeat_in_one_run_folder_and_skip_existing_output
             (destination / audio.name).write_bytes(audio.read_bytes())
         return SimpleNamespace(
             output=destination / f"{stem}.bass.gp5",
-            tonelib_song=song,
+            **_projects(mode, song),
             bass_stem=bass_stem,
             note_count=10,
             bpm=120.0,
@@ -342,13 +393,12 @@ def test_recursive_collections_repeat_in_one_run_folder_and_skip_existing_output
         messages = [events.get_nowait() for _ in range(events.qsize())]
         assert messages[-1][0] == "done"
         for relative in originals:
-            assert (run_folder / relative.parent / f"{relative.stem}.bass.song").read_bytes() == (
-                (source / relative).read_bytes()
-            )
+            project = run_folder / relative.parent / f"{relative.stem}{_suffix(mode)}"
+            assert project.read_bytes() == (source / relative).read_bytes()
         assert not (run_folder / "Empty collection").exists()
         assert not (run_folder / "outputs").exists()
-        assert len(list(run_folder.rglob("*.song"))) == 3
-        if mode == "tonelib_only":
+        assert len(list(run_folder.rglob(f"*{_suffix(mode)}"))) == 3
+        if mode != "debug":
             assert len([path for path in run_folder.rglob("*") if path.is_file()]) == 6
             for relative in originals:
                 mp3 = run_folder / relative.parent / f"{relative.stem}.bass.stem.mp3"
