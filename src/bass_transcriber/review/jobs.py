@@ -73,8 +73,11 @@ def running_job(session: Session, base_version: int, comments: list[str], progre
         yield job
     except BaseException as error:
         _stop(stop, watcher)
-        state = "cancelled" if isinstance(error, Cancelled) else "failed"
-        session.update_job(job.record, state=state, message=str(error) or type(error).__name__)
+        if job.cancelled.is_set():  # Stopping a runner can surface as some other error.
+            cancelled = error if isinstance(error, Cancelled) else Cancelled()
+            session.update_job(job.record, state="cancelled", message=str(cancelled))
+            raise cancelled from None
+        session.update_job(job.record, state="failed", message=str(error) or type(error).__name__)
         raise
     finally:
         _stop(stop, watcher)

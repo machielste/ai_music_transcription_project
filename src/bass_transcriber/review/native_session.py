@@ -67,6 +67,14 @@ class NativeSession(Session):
         return cls(root, read_json(manifest))
 
     @classmethod
+    def peek(cls, song: Path) -> NativeSession:
+        """A project's session, or what it would be, without creating anything."""
+        if cls.exists_for(song):
+            return cls.open(song)
+        song = song.resolve()
+        return cls(session_dir_for(song), new_meta(song, read_basstab(song)))
+
+    @classmethod
     def load(cls, root: Path) -> NativeSession:
         return cls(root.resolve(), read_json(root / "session.json"))
 

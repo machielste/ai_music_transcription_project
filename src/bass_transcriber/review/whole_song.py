@@ -38,12 +38,9 @@ from bass_transcriber.review.native_session import NativeSession
 from bass_transcriber.review.rewrite import Rewrite, RewriteError, read_rewrite
 from bass_transcriber.review.session import (
     Document,
-    Session,
-    load_session,
     new_id,
     read_json,
     run_files,
-    session_dir_for,
     write_json,
 )
 from bass_transcriber.review.tools import seconds_value
@@ -230,10 +227,9 @@ def publish(folder: Path) -> Document:
 
 def inputs_of(song: Path) -> list[Document]:
     """What a pass over a song would be given. Asking creates nothing, not even a session."""
-    if Session.exists_for(song):
-        return claude_inputs(load_session(session_dir_for(song)).stem_audio() is not None)
-    run = song.with_name(f"{song.stem}.bass.song") if song.suffix.lower() == ".basstab" else song
-    return claude_inputs(run_files(run)[0] is not None)
+    if song.suffix.lower() == ".basstab":
+        return claude_inputs(NativeSession.peek(song).stem_audio() is not None)
+    return claude_inputs(run_files(song)[0] is not None)
 
 
 def claude_inputs(stem: bool) -> list[Document]:

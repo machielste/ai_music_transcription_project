@@ -77,13 +77,25 @@ def write_json(path: Path, document: object, *, exclusive: bool = False) -> None
         temporary.write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n",
                              encoding="utf-8")
         if not exclusive:
-            os.replace(temporary, path)
+            _replace(temporary, path)
         elif path.exists():
             raise FileExistsError(f"already exists: {path}")
         else:
             os.rename(temporary, path)  # Windows also refuses an existing target here.
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _replace(temporary: Path, path: Path) -> None:
+    """Windows refuses to replace a file while another process reads it; wait for that."""
+    for attempt in range(40):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
 
 
 @contextmanager

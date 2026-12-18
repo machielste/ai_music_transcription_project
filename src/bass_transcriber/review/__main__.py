@@ -7,6 +7,7 @@ progress lines first: ``{"event": "progress", "message": ...}``.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -93,7 +94,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _progress(message: str) -> None:
-    _emit({"event": "progress", "message": message})
+    # The player may have been closed meanwhile. The pass goes on, and the
+    # player shows its result when it is opened again.
+    with contextlib.suppress(OSError):
+        _emit({"event": "progress", "message": message})
 
 
 def _overhaul(args: argparse.Namespace) -> dict[str, Any]:
@@ -171,11 +175,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "export":
             from bass_transcriber.review.native_session import NativeSession
 
-            session = open_session(song)
-            if not isinstance(session, NativeSession):
+            if song.suffix.lower() != ".basstab":
                 raise ValueError("only .basstab versions can be exported; a ToneLib version "
                                  "already is a project of its own")
-            exported = session.export_version(args.version, args.output)
+            exported = NativeSession.peek(song).export_version(args.version, args.output)
             _emit({"ok": True, "output": str(exported.output),
                    "project_id": exported.project.project_id})
         else:

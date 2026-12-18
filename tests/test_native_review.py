@@ -459,6 +459,58 @@ def test_only_one_process_can_start_a_pass(project: Path) -> None:
     assert answers == ["busy", "busy", "started"]
 
 
+def test_a_status_file_that_is_being_read_does_not_stop_a_pass(project: Path) -> None:
+    session = open_session(project)
+    job = session.begin_job(1, [])
+    reader = (session.root / "job.json").open()  # Windows refuses to replace it meanwhile.
+    threading.Timer(0.4, reader.close).start()
+    session.update_job(job, message="still going")
+    assert session.job()["message"] == "still going"
+
+
+def test_an_error_caused_by_cancelling_counts_as_cancelled(project: Path) -> None:
+    session = open_session(project)
+    session.add_comment(1, 2, "x")
+
+    def broken(*_: Any) -> dict[str, Any]:
+        session.cancel_job()
+        time.sleep(1.2)
+        raise BrokenPipeError("the runner is gone")
+
+    with pytest.raises(Cancelled):
+        agent.revise(session, 1, runner=broken)
+    assert session.job()["state"] == "cancelled"
+
+
+def test_a_pass_outlives_the_player_that_started_it(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    session = open_session(project)
+    comment = session.add_comment(1, 2, "pop it")
+    monkeypatch.setattr(agent, "run_claude", lambda folder, prompt, tools, progress, **_: _answer(
+        comment["id"], {"op": "change", "note": "n4", "techniques": ["pop"]})(
+            folder, prompt, tools, progress))
+
+    class ClosedPipe:
+        def write(self, text: str) -> int:
+            raise OSError("the pipe is closed")
+
+        def flush(self) -> None: ...
+
+    monkeypatch.setattr(sys, "stdout", ClosedPipe())
+    with pytest.raises(OSError, match="closed"):  # Only the final answer has nowhere to go.
+        review_cli(["revise", str(project), "--version", "1"])
+    assert session.version_numbers() == [1, 2] and session.job()["state"] == "done"
+
+
+def test_exporting_an_unedited_project_creates_no_session(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _cli(capsys, "export", project, "--version", 1, "--output", tmp_path / "copy.basstab")
+    assert [path.name for path in project.parent.iterdir()] == ["Stay.basstab"]
+    assert read_basstab(tmp_path / "copy.basstab").score == read_basstab(project).score
+
+
 def test_a_replaced_project_is_noticed_but_a_copy_is_fine(project: Path, tmp_path: Path) -> None:
     session = open_session(project)
     data = project.read_bytes()
