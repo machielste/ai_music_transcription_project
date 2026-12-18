@@ -36,7 +36,16 @@ from bass_transcriber.review.jobs import ActiveJob, Progress, running_job
 from bass_transcriber.review.native import NativeSongScore, legend, view
 from bass_transcriber.review.native_session import NativeSession
 from bass_transcriber.review.rewrite import Rewrite, RewriteError, read_rewrite
-from bass_transcriber.review.session import Document, new_id, read_json, write_json
+from bass_transcriber.review.session import (
+    Document,
+    Session,
+    load_session,
+    new_id,
+    read_json,
+    run_files,
+    session_dir_for,
+    write_json,
+)
 from bass_transcriber.review.tools import seconds_value
 
 Runner = Callable[[Path, str, Document, Progress], Document]
@@ -69,7 +78,7 @@ RESULT_SCHEMA: Document = {
             "description": "Places the player should listen to because you are not sure",
             "items": {
                 "type": "object",
-                "properties": {"time": {"type": ["string", "number"],
+                "properties": {"time": {"type": "string",
                                         "description": 'Song time, such as "2:42.5"'},
                                "note": {"type": "string"}},
                 "required": ["time", "note"],
@@ -135,7 +144,7 @@ def overhaul(session: NativeSession, base_version: int, request: str = "", *,
         raise ValueError("the project changed since its review started")
     score = session.version_score(base_version)
     guidance, _ = load_guidance("overhaul")
-    inputs = claude_inputs(session)
+    inputs = claude_inputs(session.stem_audio() is not None)
     with running_job(session, base_version, [], progress, mode="overhaul") as job:
         prompt = "\n\n".join([
             *_opening(session, score, base_version, request, guidance),
@@ -219,9 +228,16 @@ def publish(folder: Path) -> Document:
                         inputs=trial["inputs"], runner={"runner": "Prepared folder"})
 
 
-def claude_inputs(session: NativeSession) -> list[Document]:
+def inputs_of(song: Path) -> list[Document]:
+    """What a pass over a song would be given. Asking creates nothing, not even a session."""
+    if Session.exists_for(song):
+        return claude_inputs(load_session(session_dir_for(song)).stem_audio() is not None)
+    run = song.with_name(f"{song.stem}.bass.song") if song.suffix.lower() == ".basstab" else song
+    return claude_inputs(run_files(run)[0] is not None)
+
+
+def claude_inputs(stem: bool) -> list[Document]:
     """What a Claude pass is given, and what stays on this computer. Shown before it starts."""
-    stem = session.stem_audio() is not None
     return [
         {"kind": "score", "sent": True, "detail": "Every note of the chosen version as text"},
         {"kind": "measurements", "sent": True,

@@ -106,11 +106,11 @@ def _overhaul(args: argparse.Namespace) -> dict[str, Any]:
                 .status()}
     if not args.song.is_file():
         raise ValueError(f"song not found: {args.song}")
+    if args.action == "inputs":
+        return {"inputs": whole_song.inputs_of(args.song)}
     session = open_session(args.song)
     if not isinstance(session, NativeSession):
         raise ValueError("an overhaul needs a .basstab project; convert this song first")
-    if args.action == "inputs":
-        return {"inputs": whole_song.claude_inputs(session)}
     if args.action == "prepare":
         folder = whole_song.prepare(session, args.version, args.request, args.video)
         return {"folder": str(folder)}

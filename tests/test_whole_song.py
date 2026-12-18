@@ -176,8 +176,9 @@ def test_an_overhaul_branches_reports_and_leaves_comments_open(
         {"where": "bar 1 (0:01)", "what": "Ghosts"}]
     assert record[1]["missing"] == "the sound" and record[1]["inputs"][0]["sent"]
     assert session.comments()[0]["status"] == "pending"
-    prompt = next((session.root / "jobs").glob("*/seen.txt")).read_text(encoding="utf-8")
-    assert "> Improve this whole bass transcription" in prompt and "> Check the riff" in prompt
+    prompt = next(text for file in (session.root / "jobs").glob("*/seen.txt")
+                  if "> Check the riff" in (text := file.read_text(encoding="utf-8")))
+    assert "> Improve this whole bass transcription" in prompt
     assert bar(base, 2) in prompt and "cannot hear" in prompt
     assert DEFAULT_OVERHAUL_GUIDANCE.split(".")[0] in prompt
 
@@ -251,6 +252,22 @@ def test_a_prepared_folder_goes_to_another_agent_and_back(
         session = open_session(project)
         assert isinstance(session, NativeSession)
         prepare(session, 1, video=tmp_path / "gone.mp4")
+
+
+def test_asking_what_a_pass_gets_creates_nothing(
+    project: Path, capsys: pytest.CaptureFixture[str],  # noqa: F811
+) -> None:
+    def stem_sentence() -> str:
+        items = _cli(capsys, "overhaul", "inputs", project)["inputs"]
+        assert [i["kind"] for i in items if i["sent"]] == ["score", "measurements"]
+        return next(str(i["detail"]) for i in items if i["kind"] == "measurements")
+
+    before = sorted(project.parent.iterdir())
+    assert "full recording" in stem_sentence() and sorted(project.parent.iterdir()) == before
+    (project.parent / "Stay.bass.stem.wav").write_bytes(b"stem")
+    assert "bass stem" in stem_sentence()
+    open_session(project)
+    assert "bass stem" in stem_sentence()
 
 
 def test_overhaul_instructions_are_separate(
