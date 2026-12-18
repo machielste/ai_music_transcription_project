@@ -411,9 +411,9 @@ def test_cancelling_saves_nothing_and_frees_the_song(project: Path) -> None:
     def slow(*_: Any) -> dict[str, Any]:
         assert load_session(session.root).cancel_job()  # From another process.
         time.sleep(0.2)
-        return _answer(comment["id"], {"op": "delete", "note": "n4"})(Path(), "", {}, None)
+        return {"summary": "", "replies": [], "edits": [{"op": "delete", "note": "n4"}]}
 
-    with pytest.raises((Cancelled, FileNotFoundError)):
+    with pytest.raises(Cancelled):
         agent.revise(session, 1, runner=slow)
     assert session.version_numbers() == [1] and session.comments()[0]["status"] == "pending"
     assert not session.cancel_job()  # Nothing runs any more.

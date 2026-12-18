@@ -481,14 +481,8 @@ def backing_entry(song: Path) -> str:
 
 def _new_meta(original: Path, score: SongScore) -> Document:
     stat = original.stat()
-    folder = original.parent
-    stem = next(
-        (name for name in (f"{original.stem}.stem.wav", f"{original.stem}.stem.mp3")
-         if (folder / name).is_file()),
-        None,
-    )
-    raw = f"{original.stem}.raw.notes.json"
-    profile, source = _detect_profile(original)
+    stem, raw_notes = run_files(original)
+    profile, source = detect_profile(original)
     return {
         "schema": SCHEMA,
         "created": now(),
@@ -500,12 +494,22 @@ def _new_meta(original: Path, score: SongScore) -> Document:
         "strings": [list(item) for item in score.strings],
         "profile": profile,
         "profile_source": source,
-        "stem": stem,
-        "raw_notes": raw if (folder / raw).is_file() else None,
+        "stem": stem.name if stem else None,
+        "raw_notes": raw_notes.name if raw_notes else None,
     }
 
 
-def _detect_profile(original: Path) -> tuple[str | None, str]:
+def run_files(original: Path) -> tuple[Path | None, Path | None]:
+    """The bass stem and raw model notes that a generated song's run kept beside it."""
+    stem, raw = (
+        next((path for name in names if (path := original.with_name(name)).is_file()), None)
+        for names in ((f"{original.stem}.stem.wav", f"{original.stem}.stem.mp3"),
+                      (f"{original.stem}.raw.notes.json",))
+    )
+    return stem, raw
+
+
+def detect_profile(original: Path) -> tuple[str | None, str]:
     """The fingering style the run used, so re-fingering keeps its character."""
     for name, key in (
         (f"{original.stem}.fingering.json", "fingering_profile"),

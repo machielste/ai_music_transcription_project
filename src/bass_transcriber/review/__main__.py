@@ -59,6 +59,17 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("song", type=Path)
     export.add_argument("--version", type=int, required=True)
     export.add_argument("--output", "-o", type=Path, required=True)
+    imported = commands.add_parser(
+        "import", help="package a chart decoded by the tab player as a .basstab")
+    imported.add_argument("request", type=Path, help="JSON with the chart and its source")
+    imported.add_argument("--audio", type=Path, required=True)
+    imported.add_argument("--output", "-o", type=Path, required=True)
+    imported.add_argument("--run-of", type=Path,
+                          help="the generated song whose stem and raw notes apply as well")
+    migrate = commands.add_parser(
+        "migrate", help="convert a reviewed ToneLib song to a .basstab with its whole history")
+    migrate.add_argument("song", type=Path)
+    migrate.add_argument("--output", "-o", type=Path, required=True)
     apply = commands.add_parser("apply", help="apply an edits JSON file without AI")
     apply.add_argument("song", type=Path)
     apply.add_argument("--version", type=int, required=True)
@@ -77,6 +88,13 @@ def main(argv: list[str] | None = None) -> int:
             text, is_default = load_guidance()
             _emit({"ok": True, "guidance": text, "is_default": is_default,
                    "default": DEFAULT_GUIDANCE, "path": str(guidance_path())})
+            return 0
+        if args.command == "import":
+            from bass_transcriber.review.importing import import_chart
+
+            request = json.loads(args.request.read_text(encoding="utf-8"))
+            _emit({"ok": True, **import_chart(request, args.audio, args.output,
+                                              run_of=args.run_of)})
             return 0
         song: Path = args.song
         if not song.is_file():
@@ -101,6 +119,10 @@ def main(argv: list[str] | None = None) -> int:
                             progress=lambda message: _emit({"event": "progress",
                                                             "message": message}))
             _emit({"ok": True, "event": "done", "result": result, "status": session.status()})
+        elif args.command == "migrate":
+            from bass_transcriber.review.importing import migrate_session
+
+            _emit({"ok": True, **migrate_session(song, args.output)})
         elif args.command == "cancel":
             session = open_session(song, create=False)
             _emit({"ok": True, "cancelled": session.cancel_job()})

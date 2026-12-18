@@ -494,6 +494,12 @@ with the same commands. For a `.basstab`:
   technique moves no other note. What a player asked for is pinned.
 - `python -m bass_transcriber.review export "Song.basstab" --version 2 --output
   "Song v2.basstab"` saves a version as a project of its own.
+- `import` packages a chart that the Tab Player decoded, such as a Rocksmith
+  arrangement, as version 1 of a new project: same times, sustains, techniques and
+  full recording, with nothing detected or re-fingered. Authored placements are kept
+  when nearby notes change. `migrate` converts a reviewed ToneLib song with all its
+  versions, comments and pins, checks the result against the original, and leaves
+  the old files as they are. The player runs both when a song is first edited.
 - `cancel` stops a running pass. Nothing is saved until a pass has finished and its
   result is valid.
 
