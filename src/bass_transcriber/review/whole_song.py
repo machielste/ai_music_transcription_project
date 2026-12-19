@@ -2,9 +2,12 @@
 
 Unlike a review pass it needs no comments. The agent sees the complete score as
 text, may rewrite any number of bars, and returns them with an account of what
-it did and where it is unsure. Two ways to run one:
+it did and where it is unsure. Ways to run one:
 
-- :func:`overhaul` runs headless Claude Code as a background job. Claude reads
+- :func:`overhaul` with ``agent="astra"`` runs GPT-6.3 Astra through the Codex CLI
+  (:mod:`bass_transcriber.review.astra`). It works on files in the job folder and
+  hears the excerpts it chooses from the recording and the bass stem.
+- :func:`overhaul` with ``agent="claude"`` runs headless Claude Code. Claude reads
   the score and numbers measured from the audio. It cannot hear or watch.
 - :func:`prepare` writes a folder with the score, the recording and a prompt for
   an agent in another app that can take media, and :func:`publish` reads the
@@ -17,12 +20,17 @@ a new version only when the result is a valid score that differs.
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
+import sys
 import zipfile
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
+from typing import cast
 
+from bass_transcriber.review import astra
 from bass_transcriber.review.agent import (
     describe_bass,
     describe_timing,
@@ -46,6 +54,9 @@ from bass_transcriber.review.session import (
 from bass_transcriber.review.tools import seconds_value
 
 Runner = Callable[[Path, str, Document, Progress], Document]
+AstraRunner = Callable[[Path, str, Progress], Document]
+AGENTS = ("astra", "claude")
+_SPAN = re.compile(r"\s*(?:-|–|—|\bto\b)\s*")  # "2:30-2:31.5", "1:00 to 1:06"
 TIMEOUT_SECONDS = 45 * 60
 MAX_REQUEST_CHARS = 4000
 MAX_TEXT = 2000
@@ -134,13 +145,19 @@ change. reference.txt is an untouched copy. Then write report.json:
 
 
 def overhaul(session: NativeSession, base_version: int, request: str = "", *,
-             runner: Runner | None = None, progress: Progress = lambda message: None) -> Document:
-    """Run one whole-song pass with Claude Code. Returns what happened, for the player."""
+             agent: str = "claude", runner: Runner | AstraRunner | None = None,
+             progress: Progress = lambda message: None) -> Document:
+    """Run one whole-song pass with Astra or Claude. Returns what happened, for the player."""
     request = _checked(request)
+    if agent not in AGENTS:
+        raise ValueError(f"unknown agent {agent!r}; choose {' or '.join(AGENTS)}")
     if session.original_changed():
         raise ValueError("the project changed since its review started")
     score = session.version_score(base_version)
     guidance, _ = load_guidance("overhaul")
+    if agent == "astra":
+        return _astra(session, score, base_version, request, guidance,
+                      cast("AstraRunner | None", runner), progress)
     inputs = claude_inputs(session.stem_audio() is not None)
     with running_job(session, base_version, [], progress, mode="overhaul") as job:
         prompt = "\n\n".join([
@@ -154,8 +171,8 @@ def overhaul(session: NativeSession, base_version: int, request: str = "", *,
         ]) + "\n"
         (job.folder / "prompt.md").write_text(prompt, encoding="utf-8")
         job.report("Asking Claude to go through the whole song")
-        run = runner or partial(run_claude, schema=RESULT_SCHEMA, cancelled=job.cancelled,
-                                timeout=TIMEOUT_SECONDS)
+        run = cast("Runner", runner) if runner is not None else partial(
+            run_claude, schema=RESULT_SCHEMA, cancelled=job.cancelled, timeout=TIMEOUT_SECONDS)
         tools = tool_config(session, base_version, job.folder, whole_song=True)
         answer = run(job.folder, prompt, tools, job.report)
         job.check()
@@ -176,6 +193,18 @@ def prepare(session: NativeSession, base_version: int, request: str = "",
     guidance, _ = load_guidance("overhaul")
     folder = session.root / "trials" / new_id("overhaul")
     folder.mkdir(parents=True)
+    inputs = _write_folder(session, score, base_version, request, guidance, folder,
+                           copy_stem=False, video=video)
+    write_json(folder / "trial.json", {
+        "base_version": base_version, "project_sha256": session.meta["song_sha256"],
+        "request": request, "guidance": guidance, "inputs": inputs})
+    return folder
+
+
+def _write_folder(session: NativeSession, score: NativeSongScore, base_version: int, request: str,
+                  guidance: str, folder: Path, *, copy_stem: bool,
+                  video: Path | None = None) -> list[Document]:
+    """The score, the recording, the stem (copied or by path) and a prompt, in ``folder``."""
     archive_path, entry = session.backing()
     with zipfile.ZipFile(archive_path) as archive, archive.open(entry) as source, \
             (folder / "mix.flac").open("wb") as target:
@@ -183,9 +212,12 @@ def prepare(session: NativeSession, base_version: int, request: str = "",
     media = ["## Media", "A path does not attach a file. Open each one before you rely on it, and "
              "say in your report which ones you could inspect.",
              "- mix.flac in this folder: the original recording, and the reference"]
-    inputs = [{"kind": "mix", "offered": True}]
+    inputs: list[Document] = [{"kind": "mix", "offered": True}]
     if (stem := session.stem_audio()) is not None:
-        media.append(f"- {stem.resolve()}: the bass, separated by a model; it may have artifacts")
+        if copy_stem:  # A copy, so that nothing in the folder can change the song's own stem.
+            shutil.copyfile(stem, folder / "bass.wav")
+        where = "bass.wav in this folder" if copy_stem else str(stem.resolve())
+        media.append(f"- {where}: the bass, separated by a model; it may have artifacts")
         inputs.append({"kind": "stem", "offered": True})
     if video is not None:
         media.append(f"- {video.resolve()}: a cover. Its timing, notes and fingering may differ; "
@@ -197,10 +229,29 @@ def prepare(session: NativeSession, base_version: int, request: str = "",
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     for name in ("score.txt", "reference.txt"):
         (folder / name).write_text(view(score) + "\n", encoding="utf-8")
-    write_json(folder / "trial.json", {
-        "base_version": base_version, "project_sha256": session.meta["song_sha256"],
-        "request": request, "guidance": guidance, "inputs": inputs})
-    return folder
+    return inputs
+
+
+def _astra(session: NativeSession, score: NativeSongScore, base_version: int, request: str,
+           guidance: str, runner: AstraRunner | None, progress: Progress) -> Document:
+    """A pass by Astra, which works on files in the job folder and can hear them."""
+    stem = session.stem_audio() is not None
+    with running_job(session, base_version, [], progress, mode="overhaul") as job:
+        job.report("Giving Astra the score and the recording")
+        _write_folder(session, score, base_version, request, guidance, job.folder, copy_stem=True)
+        instructions = astra.task(sys.executable, stem)
+        (job.folder / "task.txt").write_text(instructions, encoding="utf-8")
+        job.report("Asking Astra to go through the whole song")
+        run = runner or partial(astra.run_astra, cancelled=job.cancelled, timeout=TIMEOUT_SECONDS)
+        try:
+            answer = run(job.folder, instructions, job.report)
+            job.check()
+            lines = (job.folder / "score.txt").read_text(encoding="utf-8-sig").splitlines()
+        finally:
+            astra.remove_media(job.folder)
+        write_json(job.folder / "answer.json", answer)
+        return _publish(session, job, score, base_version, answer, lines, complete=True,
+                        request=request, guidance=guidance, inputs=astra.astra_inputs(stem))
 
 
 def publish(folder: Path) -> Document:
@@ -226,10 +277,32 @@ def publish(folder: Path) -> Document:
 
 
 def inputs_of(song: Path) -> list[Document]:
-    """What a pass over a song would be given. Asking creates nothing, not even a session."""
+    """What a Claude pass over a song would be given. Asking creates nothing, not even a session."""
+    return claude_inputs(_has_stem(song))
+
+
+def agents_of(song: Path | None) -> list[Document]:
+    """The agents that can overhaul a song, the default first, with what each is given.
+
+    Without a song: for one about to be transcribed, which will have a stem.
+    """
+    stem = song is None or _has_stem(song)
+    codex, claude = astra.find_codex(), shutil.which("claude") or os.environ.get(
+        "BASS_REVIEW_CLAUDE")
+    return [
+        {"id": "astra", "name": astra.NAME, "available": bool(codex), "hears": True,
+         "usage": "ChatGPT (Codex)", "inputs": astra.astra_inputs(stem),
+         **({} if codex else {"reason": "Install the Codex CLI and sign in to use Astra."})},
+        {"id": "claude", "name": "Claude", "available": bool(claude), "hears": False,
+         "usage": "Claude Code", "inputs": claude_inputs(stem),
+         **({} if claude else {"reason": "Install Claude Code and sign in to use Claude."})},
+    ]
+
+
+def _has_stem(song: Path) -> bool:
     if song.suffix.lower() == ".basstab":
-        return claude_inputs(NativeSession.peek(song).stem_audio() is not None)
-    return claude_inputs(run_files(song)[0] is not None)
+        return NativeSession.peek(song).stem_audio() is not None
+    return run_files(song)[0] is not None
 
 
 def claude_inputs(stem: bool) -> list[Document]:
@@ -326,13 +399,30 @@ def _uncertain(items: object, duration: float) -> list[Document]:
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict) or not item.get("note"):
             continue
+        for time, span in _moments(item.get("time")):
+            if 0 <= time <= duration:
+                result.append((round(time, 3), (span + str(item["note"]))[:MAX_TEXT]))
+    return [{"time": time, "note": note} for time, note in sorted(result)[:100]]
+
+
+def _moments(value: object) -> list[tuple[float, str]]:
+    """Times from a time, a range such as "2:30-2:31.5" (its start) or a list of either.
+
+    A range keeps its extent in front of the note, so the player still sees it.
+    """
+    try:
+        return [(seconds_value(value), "")]
+    except ValueError:
+        if not isinstance(value, str):
+            return []
+    found = []
+    for part in re.split(r"\s*(?:,|;|\band\b)\s*", value.strip()):
+        start, *end = _SPAN.split(part, maxsplit=1)
         try:
-            time = seconds_value(item.get("time"))
+            found.append((seconds_value(start), f"({start} to {end[0]}) " if end else ""))
         except ValueError:
             continue
-        if 0 <= time <= duration:
-            result.append((round(time, 3), str(item["note"])[:MAX_TEXT]))
-    return [{"time": time, "note": note} for time, note in sorted(result)[:100]]
+    return found
 
 
 def _checked(request: str) -> str:

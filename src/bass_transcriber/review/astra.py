@@ -1,0 +1,352 @@
+"""GPT-6.3 Astra as a whole-song runner, through the Codex CLI.
+
+Astra works on files in the pass's job folder: the score, the recording and the
+bass stem. Codex code mode gives it an ``audio()`` helper that sends excerpts it
+cuts itself to the model as sound, and Codex's automatic reviewer approves its
+commands. The runner follows Codex's own session file, which records every
+message and every clip that reached the model:
+
+- Astra's short notes become the pass's progress;
+- the first context compaction stops the pass: a session full of audio can
+  compact without shrinking and use up the plan's usage within minutes;
+- a pass in which no audio reached the model publishes nothing.
+
+``ASTRA_TASK`` is the task that was tested by hand before it was built in,
+including the listening budget that keeps a session from compacting.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import wave
+from datetime import date, timedelta
+from pathlib import Path
+
+from bass_transcriber.review.jobs import Cancelled, Progress
+from bass_transcriber.review.session import Document, write_json
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+MODEL = "gpt-6.3-astra"
+NAME = "GPT-6.3 Astra"
+POLL_SECONDS = 2.0
+MAX_PROGRESS_CHARS = 220
+KEEP_OUTPUT_BYTES = 1 << 20
+MEDIA_SUFFIXES = {".flac", ".wav", ".mp3", ".ogg", ".m4a", ".npy", ".npz"}
+
+ASTRA_TASK = """\
+Work only in this folder. Read prompt.txt and complete the whole-song assignment in score.txt \
+and report.json. Keep reference.txt intact. Use only these inputs, no earlier answers or external \
+services. You may run the interpreter {python} and FFmpeg. To hear audio, pass it to yourself \
+with the audio() helper in your code tool (for example WAV excerpts made with FFmpeg); base64 \
+printed as text is not hearing. First verify actual audio perception of short excerpts from \
+{media}. Report a timestamp and something you hear. If audio cannot reach you, stop with \
+MEDIA_BLOCKED and do not edit the score.
+
+Everything you hear stays in your context for the rest of the session. Keep your total listening \
+under about ten minutes of audio, or the session fails; spend it where it matters most. Clips much \
+longer than 20 seconds can be cut off by the command output limit.
+
+Otherwise choose your own approach. Cover the entire song, state what you heard versus measured, \
+and flag uncertain passages. In report.json also record which model you are. Keep your helper \
+scripts in a subfolder named work instead of deleting them. Save progress if interrupted. Do not \
+publish or delegate.
+"""
+
+
+def find_codex() -> str | None:
+    """The Codex CLI, from ``BASS_REVIEW_CODEX`` or the PATH."""
+    if configured := os.environ.get("BASS_REVIEW_CODEX"):
+        return configured if Path(configured).is_file() else None
+    return shutil.which("codex")
+
+
+def model() -> str:
+    return os.environ.get("BASS_REVIEW_ASTRA_MODEL") or MODEL
+
+
+def task(python: str, stem: bool) -> str:
+    media = "both mix.flac and bass.wav" if stem else "mix.flac"
+    return ASTRA_TASK.format(python=python, media=media)
+
+
+def astra_inputs(stem: bool) -> list[Document]:
+    """What an Astra pass is given, and what stays on this computer. Shown before it starts."""
+    return [
+        {"kind": "score", "sent": True, "detail": "Every note of the chosen version as text"},
+        {"kind": "mix", "sent": True,
+         "detail": "Excerpts of the recording that Astra chooses to hear"},
+        {"kind": "stem", "sent": stem,
+         "detail": "Excerpts of the bass stem" if stem else "No bass stem was kept for this song"},
+        {"kind": "files", "sent": False,
+         "detail": "The files stay here; Astra measures them with its own scripts in the pass's "
+                   "folder"},
+    ]
+
+
+def command(executable: str, folder: Path) -> list[str]:
+    arguments = [
+        executable, "exec", "-C", str(folder), "--skip-git-repo-check",
+        "--approve-for-me", "--enable", "code_mode", "-m", model(), "--json",
+        "-o", str(folder / "last-message.txt"),
+        # A song folder may sit inside a repository whose AGENTS.md is not for Astra.
+        "-c", "project_doc_max_bytes=0",
+    ]
+    if effort := os.environ.get("BASS_REVIEW_ASTRA_EFFORT"):
+        arguments += ["-c", f'model_reasoning_effort="{effort}"']
+    return [*arguments, "-"]  # The task follows on stdin.
+
+
+def run_astra(folder: Path, instructions: str, progress: Progress, *,
+              cancelled: threading.Event | None = None, timeout: float = 45 * 60) -> Document:
+    """Run Astra in ``folder`` and return its report. Its score is left in ``score.txt``.
+
+    ``runner.json`` records the model, the Codex session and what the pass used,
+    also when it fails. Setting ``cancelled`` stops it.
+    """
+    executable = find_codex()
+    if not executable:
+        raise RuntimeError("Codex (codex) is not on PATH; install the Codex CLI and sign in")
+    started = time.time()
+    watch = SessionWatch(folder, started)
+    output, errors = folder / "codex-events.jsonl", folder / "codex-stderr.txt"
+    stopped = ""
+    with output.open("wb") as out, errors.open("wb") as err:
+        process = subprocess.Popen(command(executable, folder), cwd=folder, stdin=subprocess.PIPE,
+                                   stdout=out, stderr=err, creationflags=NO_WINDOW)
+        try:
+            assert process.stdin is not None
+            process.stdin.write(instructions.encode("utf-8"))
+            process.stdin.close()
+            while process.poll() is None:
+                if cancelled is None:
+                    time.sleep(POLL_SECONDS)
+                elif cancelled.wait(POLL_SECONDS):
+                    stopped = "cancelled"
+                    break
+                for message in watch.read():
+                    progress(message)  # Raises Cancelled when the player stops the pass.
+                if watch.compacted:
+                    stopped = "compacted"
+                    break
+                if time.time() - started > timeout:
+                    stopped = "timeout"
+                    break
+        finally:
+            if process.poll() is None:
+                kill_tree(process)
+            process.wait()
+            with contextlib.suppress(Cancelled):
+                for message in watch.read():
+                    progress(message)
+            _trim(output)
+            write_json(folder / "runner.json", watch.details(started))
+    if stopped == "cancelled":
+        raise Cancelled
+    if stopped == "compacted":
+        raise RuntimeError("Astra's session filled up with audio and began to compact, which "
+                           "wastes usage, so it was stopped. Nothing was changed.")
+    if stopped == "timeout":
+        raise RuntimeError(f"Astra did not finish within {timeout / 60:.0f} minutes. "
+                           "Nothing was changed.")
+    if process.returncode:
+        raise RuntimeError(f"Codex stopped with an error: {_failure(output, errors)}")
+    if not watch.clips:
+        raise RuntimeError("No audio reached Astra, so nothing was published. "
+                           f"{_last_message(folder)}".strip())
+    try:
+        report = json.loads((folder / "report.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        raise RuntimeError("Astra finished without a readable report.json. "
+                           f"{_last_message(folder)}".strip()) from None
+    if not isinstance(report, dict):
+        raise RuntimeError("Astra's report.json is not a JSON object.")
+    return report
+
+
+class SessionWatch:
+    """Reads Codex's session file of a run as it grows.
+
+    The run's own session is the one whose working folder is the pass's folder
+    and that has no parent; the automatic reviewer's sessions name a parent.
+    """
+
+    def __init__(self, folder: Path, started: float, home: Path | None = None) -> None:
+        self.folder = os.path.normcase(str(folder.resolve()))
+        self.started = started
+        self.home = home or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        self.path: Path | None = None
+        self.session_id: str | None = None
+        self.model: str | None = None
+        self.usage: Document = {}
+        self.compacted = False
+        self.clips = 0
+        self.audio_seconds = 0.0
+        self._heard: set[str] = set()
+        self._offset = 0
+        self._partial = b""
+
+    def find(self) -> Path | None:
+        days = {date.fromtimestamp(self.started), date.today()}
+        days |= {day - timedelta(days=1) for day in days}
+        for day in sorted(days):
+            folder = self.home / "sessions" / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}"
+            for file in sorted(folder.glob("rollout-*.jsonl")) if folder.is_dir() else []:
+                try:
+                    if file.stat().st_mtime < self.started - 60:
+                        continue
+                    with file.open(encoding="utf-8") as stream:
+                        meta = json.loads(stream.readline()).get("payload") or {}
+                except (OSError, ValueError):
+                    continue
+                if os.path.normcase(str(meta.get("cwd", ""))) == self.folder \
+                        and not meta.get("parent_thread_id"):
+                    self.path, self.session_id = file, meta.get("id")
+                    return file
+        return None
+
+    def read(self) -> list[str]:
+        """Astra's messages since the last call; notes compaction, clips and usage."""
+        if self.path is None and self.find() is None:
+            return []
+        assert self.path is not None
+        try:
+            with self.path.open("rb") as stream:
+                stream.seek(self._offset)
+                data = stream.read()
+        except OSError:
+            return []
+        self._offset += len(data)
+        lines = (self._partial + data).split(b"\n")
+        self._partial = lines.pop()
+        messages = []
+        for raw in lines:
+            if text := self._line(raw):
+                messages.append(text)
+        return messages
+
+    def _line(self, raw: bytes) -> str | None:
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(record, dict):
+            return None
+        kind, payload = record.get("type"), record.get("payload") or {}
+        if kind == "compacted":
+            self.compacted = True
+        elif kind == "token_usage_record":
+            self.model = payload.get("model") or self.model
+            if payload.get("thread_id") == self.session_id:
+                self.usage = payload.get("thread_token_usage") or self.usage
+        if not isinstance(payload, dict):
+            return None
+        if payload.get("type") in ("custom_tool_call_output", "function_call_output"):
+            output = payload.get("output")
+            for item in output if isinstance(output, list) else []:
+                if isinstance(item, dict) and item.get("type") == "input_audio":
+                    url = str(item.get("audio_url", ""))
+                    digest = hashlib.sha256(url.encode()).hexdigest()
+                    if digest not in self._heard:
+                        self._heard.add(digest)
+                        self.clips += 1
+                        self.audio_seconds += clip_seconds(url)
+        if payload.get("type") == "message" and payload.get("role") == "assistant":
+            text = " ".join(part.get("text", "") for part in payload.get("content") or []
+                            if isinstance(part, dict)).strip()
+            return _short(text) if text else None
+        return None
+
+    def details(self, started: float) -> Document:
+        usage = self.usage
+        charged = None
+        if usage:
+            charged = (int(usage.get("input_tokens", 0)) - int(usage.get("cached_input_tokens", 0))
+                       + int(usage.get("output_tokens", 0)))
+        return {
+            "runner": "Codex", "model": self.model or model(), "codex_session": self.session_id,
+            "usage": {"duration_ms": round((time.time() - started) * 1000),
+                      "audio_clips": self.clips, "audio_seconds": round(self.audio_seconds, 1),
+                      **({"charged_tokens": charged} if charged is not None else {})},
+        }
+
+
+def clip_seconds(data_url: str) -> float:
+    """The length of a WAV clip sent as a data URL; 0 when it cannot be read."""
+    try:
+        raw = base64.b64decode(data_url.split(",", 1)[1])
+        with wave.open(io.BytesIO(raw)) as clip:
+            # FFmpeg's streamed WAVs claim a huge length; trust the bytes instead.
+            available = (len(raw) - 44) // (clip.getsampwidth() * clip.getnchannels())
+            return float(min(clip.getnframes(), available) / clip.getframerate())
+    except (IndexError, ValueError, EOFError, wave.Error, binascii.Error, ZeroDivisionError):
+        return 0.0
+
+
+def remove_media(folder: Path) -> None:
+    """Delete the pass's copies of the recording and Astra's audio caches; keep the rest."""
+    for file in folder.rglob("*"):
+        if file.is_file() and file.suffix.lower() in MEDIA_SUFFIXES:
+            file.unlink(missing_ok=True)
+
+
+def kill_tree(process: subprocess.Popen[bytes]) -> None:
+    """Stop Codex and the commands it started."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True,
+                       creationflags=NO_WINDOW, check=False)
+    if process.poll() is None:
+        process.kill()
+
+
+def _short(text: str) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= MAX_PROGRESS_CHARS else line[:MAX_PROGRESS_CHARS - 1] + "…"
+
+
+def _trim(path: Path) -> None:
+    """Keep only the end of Codex's output; it repeats every clip as text."""
+    try:
+        size = path.stat().st_size
+        if size > KEEP_OUTPUT_BYTES:
+            with path.open("rb") as stream:
+                stream.seek(size - KEEP_OUTPUT_BYTES)
+                tail = stream.read()
+            path.write_bytes(tail[tail.find(b"\n") + 1:])
+    except OSError:
+        pass
+
+
+def _failure(output: Path, errors: Path) -> str:
+    """The last error Codex reported, such as a usage limit or a missing sign-in."""
+    for line in reversed(output.read_text(encoding="utf-8", errors="replace").splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        error = event.get("error")
+        message = error.get("message") if isinstance(error, dict) else error
+        if not message and any(word in str(event.get("type", "")) for word in ("error", "failed")):
+            message = event.get("message")
+        if message:
+            return _short(str(message))
+    lines = errors.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+    return _short(lines[-1]) if lines else "no details"
+
+
+def _last_message(folder: Path) -> str:
+    try:
+        return _short((folder / "last-message.txt").read_text(encoding="utf-8"))
+    except OSError:
+        return ""

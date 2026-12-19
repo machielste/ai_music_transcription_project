@@ -532,12 +532,51 @@ unsure. It starts from any version of a `.basstab` and adds a new one.
 uv run python -m bass_transcriber.review overhaul run "Song.basstab" --version 1 --request "Check the solo"
 ```
 
-`run` uses Claude Code with your normal Claude usage. Claude gets the notes and
-numbers measured from the stem or recording. No audio or video is sent, so it can
-neither hear nor watch. For an agent in another app that can, `overhaul prepare`
-(same options, and `--video "cover.mp4"`) writes a folder with a prompt, the
-recording and `score.txt`; nothing is sent anywhere. Give the agent the folder and
-the media, let it edit `score.txt`, and run `overhaul publish "<folder>"`.
+`run` chooses its agent with `--agent`:
+
+- **`astra`** (the default): GPT-6.3 Astra through the Codex CLI, with your ChatGPT
+  plan's usage. It works on files in the pass's job folder: the score, a copy of the
+  recording and of the stem, and the overhaul prompt. With Codex code mode it hears
+  the excerpts it cuts itself and measures the rest with its own scripts. Its task
+  keeps it under about ten minutes of audio, because a Codex session full of audio
+  can start compacting without shrinking and use up the plan within minutes. The
+  runner reads Codex's session file as it grows: Astra's notes become the progress,
+  the first compaction stops the pass, and a pass in which no audio reached the
+  model publishes nothing. Afterwards the copies of the recording and stem and
+  Astra's audio caches are deleted; its scripts in `work/`, its report and the
+  Codex session id stay. A whole song takes about 5–10 minutes.
+- **`claude`**: Claude Code with your normal Claude usage. Claude gets the notes and
+  numbers measured from the stem or recording. No audio or video is sent, so it can
+  neither hear nor watch.
+
+Astra needs the Codex CLI on PATH and signed in. `BASS_REVIEW_CODEX` points to a
+specific `codex` executable, `BASS_REVIEW_ASTRA_MODEL` and `BASS_REVIEW_ASTRA_EFFORT`
+change the model (`gpt-6.3-astra`) and the reasoning effort (Codex's default). Codex
+runs with `--approve-for-me`, so its automatic reviewer approves Astra's commands,
+and with AGENTS.md files ignored. Excerpts of the recording and stem are sent to
+OpenAI during a pass.
+
+For an agent in another app, `overhaul prepare` (same options, and
+`--video "cover.mp4"`) writes a folder with a prompt, the recording and `score.txt`;
+nothing is sent anywhere. Give the agent the folder and the media, let it edit
+`score.txt`, and run `overhaul publish "<folder>"`. `overhaul inputs "Song.basstab"`
+lists the agents, whether each can run, and what each would be given.
+
+Uncertain places may be given as a time (`"2:42.5"`), a range (`"2:30-2:31.5"`, kept
+by its start with the range in front of the note) or a list of either.
+
+### A new song from a recording
+
+```powershell
+uv run python -m bass_transcriber.review transcribe "song.mp3" --output-root outputs --strings 4 --fingering-profile combined --overhaul astra
+```
+
+This is what the player's **New transcription** runs. It transcribes the recording
+into a new run folder, exactly as `generate` does, which makes version 1: MuScriptor's
+notes, fingered with the chosen style. With `--overhaul astra` or `claude` that agent
+then goes over the whole song and makes version 2. Progress lines come first, and
+`{"event": "project", "path": ...}` as soon as the project exists. If the pass fails
+or is cancelled, version 1 stays and the answer gives `overhaul_error`.
 
 Text that still reads the same keeps its exact times, and bars that are not
 returned stay as they are. Notes the player asked for are put back if a pass changes

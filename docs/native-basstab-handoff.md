@@ -81,9 +81,15 @@ asked for in a comment are protected and put back.
 
 Since 18 December, GPT-6.3 Astra has made whole-song passes through `overhaul prepare`
 and `overhaul publish`, run by hand from a Claude Code session: Stay versions 4 and 5,
-Fairy Tales versions 2 and 3. The run records, the step-by-step runbook and the findings
-are kept outside both repositories, in the workspace's `astra-runs` folder, which is not
-versioned. The facts a built-in runner would need:
+Fairy Tales versions 2 and 3, Twilight River version 2. The run records, the step-by-step
+runbook and the findings are kept outside both repositories, in the workspace's
+`astra-runs` folder, which is not versioned.
+
+Since 19 December the runner is built in: `review/astra.py`, used by
+`overhaul run --agent astra` and by `transcribe --overhaul astra` (the player's
+**New transcription**). It follows what the experiments below established. Unlike the
+experiments, a built-in pass works in the song's own `jobs` folder, because in normal use
+earlier versions are information rather than answers to hide. The facts behind it:
 
 - **Keep the test fair.** A prepared folder sits inside the review folder, next to the
   other versions, and the stem's own folder holds earlier answers too. Run the agent on a

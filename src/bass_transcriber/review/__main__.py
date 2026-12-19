@@ -1,7 +1,8 @@
 """Command line used by the tab player: ``python -m bass_transcriber.review``.
 
-Every command prints one JSON object on stdout. ``revise`` also prints
-progress lines first: ``{"event": "progress", "message": ...}``.
+Every command prints one JSON object on stdout. ``revise``, ``overhaul run`` and
+``transcribe`` also print progress lines first: ``{"event": "progress", "message": ...}``.
+``transcribe`` prints ``{"event": "project", "path": ...}`` once the project exists.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import contextlib
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from bass_transcriber.review.guidance import (
     DEFAULTS,
@@ -21,11 +22,17 @@ from bass_transcriber.review.guidance import (
 )
 from bass_transcriber.review.session import Session, open_session
 
+# Written out so that every quick command starts without the heavy modules; a test
+# keeps them equal to whole_song.AGENTS and bass_transcriber.tab.FINGERING_PROFILES.
+AGENTS = ("astra", "claude")
+FINGERING_PROFILES = ("balanced", "avoid_open", "combined")
 
-def _emit(document: dict[str, Any]) -> None:
+
+def _emit(document: dict[str, Any], stream: TextIO | None = None) -> None:
     # ASCII-only JSON survives any console or pipe encoding on Windows.
-    sys.stdout.write(json.dumps(document) + "\n")
-    sys.stdout.flush()
+    stream = stream or sys.stdout
+    stream.write(json.dumps(document) + "\n")
+    stream.flush()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,18 +57,32 @@ def build_parser() -> argparse.ArgumentParser:
     revise.add_argument("--comments", nargs="*", help="comment ids (default: all pending)")
     overhaul = commands.add_parser("overhaul", help="improve a whole .basstab song with AI")
     ways = overhaul.add_subparsers(dest="action", required=True)
-    for action, text in (("run", "run Claude Code as a pass of its own"),
+    for action, text in (("run", "run Astra (Codex) or Claude Code as a pass of its own"),
                          ("prepare", "write a folder for an agent in another app")):
         way = ways.add_parser(action, help=text)
         way.add_argument("song", type=Path)
         way.add_argument("--version", type=int, required=True)
         way.add_argument("--request", default="", help="what you want for this song")
+        if action == "run":
+            way.add_argument("--agent", choices=AGENTS, default="astra")
         if action == "prepare":
             way.add_argument("--video", type=Path, help="a local cover video")
     ways.add_parser("publish", help="publish a prepared folder's edited score").add_argument(
         "folder", type=Path)
-    ways.add_parser("inputs", help="what a Claude pass would be given").add_argument(
-        "song", type=Path)
+    ways.add_parser("inputs", help="the agents that can overhaul a song, and what each gets; "
+                    "without a song, for a new transcription").add_argument(
+        "song", type=Path, nargs="?")
+    transcribe = commands.add_parser(
+        "transcribe", help="turn a recording into a .basstab in a new run folder, then "
+                           "optionally overhaul it")
+    transcribe.add_argument("audio", type=Path)
+    transcribe.add_argument("--output-root", type=Path, required=True)
+    transcribe.add_argument("--strings", type=int, choices=(4, 5), default=4,
+                            help="4=EADG, 5=BEADG")
+    transcribe.add_argument("--fingering-profile", choices=FINGERING_PROFILES,
+                            default="combined")
+    transcribe.add_argument("--overhaul", choices=AGENTS,
+                            help="run a whole-song pass over version 1 with this agent")
     guidance = commands.add_parser("guidance", help="show or change the standing instructions")
     guidance.add_argument("--mode", choices=tuple(DEFAULTS), default="review")
     steps = guidance.add_subparsers(dest="action", required=True)
@@ -93,11 +114,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _progress(message: str) -> None:
+def _progress(message: str, stream: TextIO | None = None) -> None:
     # The player may have been closed meanwhile. The pass goes on, and the
     # player shows its result when it is opened again.
     with contextlib.suppress(OSError):
-        _emit({"event": "progress", "message": message})
+        _emit({"event": "progress", "message": message}, stream)
 
 
 def _overhaul(args: argparse.Namespace) -> dict[str, Any]:
@@ -108,18 +129,65 @@ def _overhaul(args: argparse.Namespace) -> dict[str, Any]:
         result = whole_song.publish(args.folder)
         return {"result": result, "status": NativeSession.load(args.folder.resolve().parents[1])
                 .status()}
+    if args.action == "inputs" and args.song is None:  # A new transcription keeps its stem.
+        return {"inputs": whole_song.claude_inputs(True), "agents": whole_song.agents_of(None)}
     if not args.song.is_file():
         raise ValueError(f"song not found: {args.song}")
     if args.action == "inputs":
-        return {"inputs": whole_song.inputs_of(args.song)}
+        return {"inputs": whole_song.inputs_of(args.song),
+                "agents": whole_song.agents_of(args.song)}
     session = open_session(args.song)
     if not isinstance(session, NativeSession):
         raise ValueError("an overhaul needs a .basstab project; convert this song first")
     if args.action == "prepare":
         folder = whole_song.prepare(session, args.version, args.request, args.video)
         return {"folder": str(folder)}
-    result = whole_song.overhaul(session, args.version, args.request, progress=_progress)
+    result = whole_song.overhaul(session, args.version, args.request, agent=args.agent,
+                                 progress=_progress)
     return {"event": "done", "result": result, "status": session.status()}
+
+
+def _transcribe(args: argparse.Namespace) -> dict[str, Any]:
+    """Transcribe a recording into version 1, then optionally let an agent make version 2.
+
+    A failed or cancelled pass leaves the transcription in place; the answer says so.
+    """
+    from bass_transcriber.output_folders import create_run_folder
+    from bass_transcriber.pipeline import process_song
+    from bass_transcriber.review import whole_song
+    from bass_transcriber.review.native_session import NativeSession
+
+    audio: Path = args.audio
+    if not audio.is_file():
+        raise ValueError(f"recording not found: {audio}")
+    folder = create_run_folder(audio.resolve(), args.output_root, args.strings,
+                               args.fingering_profile)
+    _progress(f"Transcribing into {folder.name}")
+    player = sys.stdout
+    with contextlib.redirect_stdout(sys.stderr):  # The models' own logging stays off stdout.
+        result = process_song(
+            audio, folder, separate_bass=True, merge_sustained_retriggers=True,
+            five_string=args.strings == 5, fingering_profile=args.fingering_profile,
+            generate_gp5=False, generate_tonelib=False, generate_basstab=True,
+            progress=lambda fraction, message: _progress(f"{message} ({fraction:.0%})", player),
+        )
+    if result.basstab is None:
+        raise RuntimeError(f"no project was written; see {folder}")
+    with contextlib.suppress(OSError):
+        _emit({"event": "project", "path": str(result.basstab)})
+    answer: dict[str, Any] = {
+        "event": "done", "project": str(result.basstab), "notes": result.note_count,
+        "bpm": round(result.bpm, 3), "warnings": list(result.warnings), "result": None}
+    if args.overhaul:
+        session = open_session(result.basstab)
+        assert isinstance(session, NativeSession)
+        try:
+            answer["result"] = whole_song.overhaul(session, 1, agent=args.overhaul,
+                                                   progress=_progress)
+        except Exception as error:  # Version 1 stands; say why there is no version 2.
+            answer["overhaul_error"] = str(error) or type(error).__name__
+        answer["status"] = session.status()
+    return answer
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -136,6 +204,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "overhaul":
             _emit({"ok": True, **_overhaul(args)})
+            return 0
+        if args.command == "transcribe":
+            _emit({"ok": True, **_transcribe(args)})
             return 0
         if args.command == "import":
             from bass_transcriber.review.importing import import_chart

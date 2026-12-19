@@ -114,8 +114,9 @@ Run checks appropriate to the change. Fingering and Explorer changes should cove
 should cover `tests/test_tonelib.py`. Changes to the `.basstab` format need
 `docs/basstab-format.md`, the Tab Player's reader and both copies of
 `tests/fixtures/basstab_contract.json`. Review engine changes should cover
-`tests/test_review.py`; mock the Claude runner rather than calling `claude` in
-tests. Prefer existing fixtures and mocked model inference for routine
+`tests/test_review.py`; mock the Claude and Astra runners rather than calling
+`claude` or `codex` in tests. A real Codex run spends the user's ChatGPT plan;
+`tests/conftest.py` points `BASS_REVIEW_CODEX` at a missing file so none can start. Prefer existing fixtures and mocked model inference for routine
 verification. Run expensive transcription only when needed to establish behavior
 that those checks cannot cover.
 
