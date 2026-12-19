@@ -10,9 +10,12 @@ See [known issues](KNOWN_ISSUES.md) for reproducible failures and the
 2. Keep draft warnings, rejected locations and material sustain trims visible
    through the player. Exercise the bridge with a fake Astra runner, including
    cancellation after V1 and reopening the latest version.
-3. Compare grid candidates against checked passages with short beats, real odd
-   bars, pickups and tempo changes. First hold absolute note times fixed.
-   Then measure how quantization changes with each grid using saved raw notes.
+3. Test native attack timing independently of bar detection. Compare today's
+   constant clock, retaining the fractional first-beat offset and preserving
+   onset-corrected source times. Include pickups, double stops and sustains.
+4. Compare grid candidates against checked passages with short beats, real odd
+   bars, pickups and tempo changes. Hold note times fixed, then measure the
+   effect of changing clocks when the meter vote crosses 90%.
 
 Judge the first AI version separately from later comment passes. A version
 with no comments may still be unjudged. Preserve the selected tuning when

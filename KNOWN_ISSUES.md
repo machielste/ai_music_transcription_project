@@ -7,11 +7,11 @@
 Found on 2026-12-19 through Astra's feedback, which asked for beat times because
 bars were "very short" or reached beat 6 in the time of four.
 
-1. Beat This finds beats and downbeats. MuScriptor's `infer_beats_per_bar` calls the
-   meter 4/4 only when at least 90% of the bars (`MIN_METER_AGREEMENT`) span the same
-   number of beats. In these songs Beat This often puts a downbeat two beats after
-   the previous one, and sometimes adds a beat a fraction of a second after a real
-   one. Agreement then falls below 90% and the meter is reported as unknown:
+1. Beat This finds beats and downbeats. MuScriptor's `infer_beats_per_bar` divides
+   each downbeat gap in seconds by the song's median beat interval, rounds and
+   ignores results below two. At least 90% of the remaining votes must agree
+   on one count (`MIN_METER_AGREEMENT`). A gap can contain extra or missing
+   detected beats and still vote for four. If the vote is inconclusive,
    `rhythm.beats_per_bar` is null in `*.bass.fingering.json` although
    `downbeat_times_seconds` is not empty.
 2. With an unknown meter, notes are placed on the original constant-tempo grid
@@ -20,28 +20,37 @@ bars were "very short" or reached beat 6 in the time of four.
    (`_independent_beats` in `native_score.py`). The repair of missed and spurious
    bar lines, `_regular_bar_lines`, runs only for 4/4, so nothing cleans this grid.
 
-The result is bars of one to seven beats, and beats as short as 0.12 s. In
+Observed spans range from one to twelve beats, with beats as short as 0.12 s. In
 `10. 浜邊 days`, bar 53 has six beats in 2.44 s, two of them 0.14 s long. In
 `1. Premonition Of Summer`, bar 58 is a single beat of 0.12 s.
 
-Measured on 2026-12-19:
+Measured on 2026-12-19. Count the detected beats from each exported downbeat
+up to the next. Exclude the last open bar. Agreement uses the duration vote
+above on the original detections. Twilight River is a separate experiment.
 
 | Song | Bars not of four beats | Meter agreement |
 |---|---|---|
-| 06. ALL IS VANITY | 126 of 251 (98 of two beats, 19 of one) | 0.59 |
-| 04. Surf Break | 117 of 147 | 0.76 |
-| 1. Premonition Of Summer | 92 of 269 | 0.70 |
-| 8. Twilight River | 74 of 177 | not measured |
-| 05 - Beat #5 | 65 of 215 | not measured |
-| 07. Mrs. Moonlight | 53 of 172 | 0.69 |
-| 10. NH-CA's Struttin', 06 - Oshi-Tao-Shitai, 07 – Kiss | 51, 48 and 45 | not measured |
-| 10. 浜邊 days | 14 of 99 | 0.88 |
+| 06. ALL IS VANITY | 126 of 250 (98 of two beats, 19 of one) | 0.59 |
+| 04. Surf Break | 117 of 146 (two of twelve beats) | 0.76 (vote for five) |
+| 1. Premonition Of Summer | 92 of 268 | 0.70 |
+| 8. Twilight River | 74 of 176 | 0.61 |
+| 05 - Beat #5 | 65 of 214 | 0.77 |
+| 07. Mrs. Moonlight | 53 of 171 | 0.69 |
+| 10. NH-CA's Struttin' | 51 of 180 | 0.78 |
+| 06 - Oshi-Tao-Shitai | 48 of 218 | 0.85 |
+| 07 – Kiss | 45 of 136 | 0.68 |
+| 10. 浜邊 days | 14 of 98 | 0.88 |
 
 Songs detected as 4/4 (Go Up Stream in drop D, Morning Glory, SHIBUYA, STATION,
-Flying, Daylight Of Alamoana, Every Little Thing) have only four-beat bars.
+Flying, Daylight Of Alamoana, Every Little Thing) have only four-beat bars
+after export. For example, Morning Glory's 109 duration votes all say four,
+but 17 original spans contain fewer than four detected beats. `BeatClock`
+spaces the inner beats evenly when the count is wrong.
 
-**What it affects.** Note times are seconds, and the grid never moves them. The
-grid sets the bar and beat lines that the player draws, and the bar and beat
+**What it affects.** Once saved, a native score plays notes at absolute times.
+During generation, a meter decision can change every onset. With at least two
+downbeats, a vote of four switches V1 from `ConstantClock` to `BeatClock`.
+The grid also sets the bar and beat lines that the player draws, and the bar and beat
 numbers in every review and AI pass: `score.txt`, `beats.txt` and positions such as
 `b12:2.5`. The player's `static/timeline.js` computes one travel speed from
 the median of beat intervals between 0.125 and 2 seconds. `static/highway.js`
@@ -58,10 +67,25 @@ grid, including irregular beats.
 - Working around the grid in AI prompts, or letting passes move bar lines. Passes
   treat tempo and bar lines as fixed, so the grid must be right before they start.
 
-**The real fix.** Map the grid accurately: fit one consistent beat and bar grid to
-the recording. That means dropping spurious beats and joining half bars whatever the
-meter, while keeping genuinely odd bars. It is not designed yet. Measure a fix
-against the table above.
+**How to test a repair.** Separate short duplicate detections, changes of pulse
+and misplaced downbeats. Check the beat and bar positions against the recording
+with note times fixed first. A regular count alone cannot validate a meter.
+Then quantify timing changes on saved raw notes, including stable controls.
+
+## Constant-tempo drafts can shift the whole part relative to the first beat
+
+**Open.** `ConstantClock.slot_at` rounds the first beat's distance from zero
+to a whole slot, then rounds the note relative to that beat. `seconds_at`
+converts the sum back to seconds from zero. The first rounding leaves a fixed
+offset on top of each note's quantization. For example, the first beat of
+Kiss at 0.100 s maps back about 32 ms early. In 浜邊 days it maps back about
+32 ms late. This is separate from MuScriptor's onset delay.
+
+Preserving the first beat's fractional offset reduced the median distance
+to isolated stem attacks on six of nine unknown-meter tracks, but increased
+it on three. Before changing native timing, compare against onset-corrected
+source times, check early pickups and sustains, and keep the original slot
+semantics for legacy exports. Existing projects retain their saved times.
 
 ## An overhaul could snap a valid attack into the next bar (resolved)
 
