@@ -60,6 +60,11 @@ Otherwise choose your own approach. Cover the entire song, state what you heard 
 and flag uncertain passages. In report.json also record which model you are. Keep your helper \
 scripts in a subfolder named work instead of deleting them. Save progress if interrupted. Do not \
 publish or delegate.
+
+If a concrete limitation of the inputs, tools, instructions or score format affected your work, \
+add an optional "feedback" string to report.json for the developers. In one or two sentences, \
+describe what happened, where it mattered and what would have helped. Omit it if nothing \
+significant got in the way. Keep musical uncertainties in "uncertain".
 """
 
 

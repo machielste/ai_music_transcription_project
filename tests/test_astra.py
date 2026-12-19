@@ -92,6 +92,7 @@ def test_astra_works_on_files_and_its_score_becomes_the_next_version(project: Pa
     assert sys.executable in seen["instructions"]
     assert "both mix.flac and bass.wav" in seen["instructions"]
     assert "under about ten minutes of audio" in seen["instructions"]
+    assert 'optional "feedback" string' in seen["instructions"]
 
     folder = next((session.root / "jobs").iterdir())
     assert not any(folder.rglob("*.flac")) and not any(folder.rglob("*.wav"))

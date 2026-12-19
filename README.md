@@ -599,6 +599,19 @@ how separation errors can affect both the stem and the draft. Imported charts
 skip this background. Claude returns changed bars. Astra and agents working in
 a prepared folder edit the complete score in place.
 
+**Astra feedback for developers**
+
+Astra can leave a short `feedback` note in `<song>.review/jobs/<job>/report.json`
+when a limitation affected its work. To list these notes with their source paths,
+give the following command a song library or a single `.review` folder.
+
+```powershell
+uv run python -m bass_transcriber.review.feedback "D:\Music"
+```
+
+The command only reads local reports. Feedback stays out of the player's musical
+review and future prompts. A run that stops before writing a report leaves no note.
+
 The rest of this section describes ToneLib sessions. Comments, standing
 instructions, own fixes and passes work the same way for both.
 
