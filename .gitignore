@@ -25,6 +25,7 @@ Thumbs.db
 .cache/
 artifacts/
 outputs/
+/data/
 *.wav
 *.flac
 *.mp3
