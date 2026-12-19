@@ -568,7 +568,7 @@ by its start with the range in front of the note) or a list of either.
 ### A new song from a recording
 
 ```powershell
-uv run python -m bass_transcriber.review transcribe "song.mp3" --output-root outputs --strings 4 --fingering-profile combined --overhaul astra
+uv run python -m bass_transcriber.review transcribe "song.mp3" --output-root outputs --strings 4 --fingering-profile combined --overhaul astra --request "The intro is slapped."
 ```
 
 This is what the player's **New transcription** runs. It transcribes the recording
@@ -580,7 +580,9 @@ fret) and root-fifth-octave on one fret as compact shapes, and the run folder is
 named like `song.4-string-DADG.combined`. The AI passes call the two D strings D1 and
 D2. Drop D is offered only here and in the player, not in `generate`, the desktop
 window or the Explorer menu. With `--overhaul astra` or `claude` that agent
-then goes over the whole song and makes version 2. Progress lines come first, and
+then goes over the whole song and makes version 2, following the standing overhaul
+instructions and the optional `--request`, as an AI Overhaul would. A request that
+is too long, or one without `--overhaul`, is refused before transcribing starts. Progress lines come first, and
 `{"event": "project", "path": ...}` as soon as the project exists. If the pass fails
 or is cancelled, version 1 stays and the answer gives `overhaul_error`.
 

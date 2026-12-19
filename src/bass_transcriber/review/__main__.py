@@ -87,6 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
                             default="combined")
     transcribe.add_argument("--overhaul", choices=AGENTS,
                             help="run a whole-song pass over version 1 with this agent")
+    transcribe.add_argument("--request", default="",
+                            help="what you want from the --overhaul pass for this song")
     guidance = commands.add_parser("guidance", help="show or change the standing instructions")
     guidance.add_argument("--mode", choices=tuple(DEFAULTS), default="review")
     steps = guidance.add_subparsers(dest="action", required=True)
@@ -164,6 +166,9 @@ def _transcribe(args: argparse.Namespace) -> dict[str, Any]:
     audio: Path = args.audio
     if not audio.is_file():
         raise ValueError(f"recording not found: {audio}")
+    request = whole_song.checked_request(args.request)  # Refused now, not after transcribing.
+    if request and not args.overhaul:
+        raise ValueError("a request is for the AI pass; give --overhaul as well")
     strings = len(strings_for(args.strings == 5, args.tuning))
     folder = create_run_folder(audio.resolve(), args.output_root, strings,
                                args.fingering_profile, tuning=args.tuning)
@@ -188,7 +193,7 @@ def _transcribe(args: argparse.Namespace) -> dict[str, Any]:
         session = open_session(result.basstab)
         assert isinstance(session, NativeSession)
         try:
-            answer["result"] = whole_song.overhaul(session, 1, agent=args.overhaul,
+            answer["result"] = whole_song.overhaul(session, 1, request, agent=args.overhaul,
                                                    progress=_progress)
         except Exception as error:  # Version 1 stands; say why there is no version 2.
             answer["overhaul_error"] = str(error) or type(error).__name__

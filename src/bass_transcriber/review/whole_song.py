@@ -148,7 +148,7 @@ def overhaul(session: NativeSession, base_version: int, request: str = "", *,
              agent: str = "claude", runner: Runner | AstraRunner | None = None,
              progress: Progress = lambda message: None) -> Document:
     """Run one whole-song pass with Astra or Claude. Returns what happened, for the player."""
-    request = _checked(request)
+    request = checked_request(request)
     if agent not in AGENTS:
         raise ValueError(f"unknown agent {agent!r}; choose {' or '.join(AGENTS)}")
     if session.original_changed():
@@ -184,7 +184,7 @@ def overhaul(session: NativeSession, base_version: int, request: str = "", *,
 def prepare(session: NativeSession, base_version: int, request: str = "",
             video: Path | None = None) -> Path:
     """Write a folder for an agent in another app. Nothing is sent anywhere."""
-    request = _checked(request)
+    request = checked_request(request)
     if video is not None and not video.is_file():
         raise ValueError(f"the video does not exist: {video}")
     if session.original_changed():
@@ -425,7 +425,8 @@ def _moments(value: object) -> list[tuple[float, str]]:
     return found
 
 
-def _checked(request: str) -> str:
+def checked_request(request: str) -> str:
+    """The player's request for a pass, trimmed; too long a request is refused."""
     request = request.strip()
     if len(request) > MAX_REQUEST_CHARS:
         raise ValueError(f"keep the request under {MAX_REQUEST_CHARS} characters")

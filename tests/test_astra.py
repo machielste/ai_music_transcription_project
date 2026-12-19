@@ -273,7 +273,7 @@ def test_a_recording_becomes_version_1_and_then_version_2(
     passes: list[dict[str, Any]] = []
 
     def overhaul(session: Any, version: int, request: str = "", **options: Any) -> dict[str, Any]:
-        passes.append({"version": version, "agent": options["agent"]})
+        passes.append({"version": version, "agent": options["agent"], "request": request})
         return {"state": "done", "version": 2}
 
     monkeypatch.setattr("bass_transcriber.pipeline.process_song", process_song)
@@ -289,7 +289,7 @@ def test_a_recording_becomes_version_1_and_then_version_2(
     final = lines[-1]
     assert final["ok"] and final["project"] == project_event["path"]
     assert final["result"] == {"state": "done", "version": 2} and passes == [
-        {"version": 1, "agent": "astra"}]
+        {"version": 1, "agent": "astra", "request": ""}]
 
     def failing(*_: Any, **__: Any) -> dict[str, Any]:
         raise RuntimeError("Codex stopped with an error: usage limit")
@@ -313,3 +313,19 @@ def test_a_recording_becomes_version_1_and_then_version_2(
         review_main.build_parser().parse_args(
             ["transcribe", str(recording), "--output-root", "x", "--strings", "5",
              "--tuning", "DADG"])
+
+    # The player's request steers the pass that makes version 2.
+    monkeypatch.setattr(whole_song, "overhaul", overhaul)
+    code = review_main.main(["transcribe", str(recording), "--output-root", str(tmp_path / "out"),
+                             "--overhaul", "claude", "--request= The intro is slapped. "])
+    assert code == 0 and json.loads(capsys.readouterr().out.splitlines()[-1])["ok"]
+    assert passes[-1] == {"version": 1, "agent": "claude", "request": "The intro is slapped."}
+    # A request that cannot be used is refused before minutes of transcribing.
+    calls.clear()
+    for refused, reason in ((["--request=Slapped."], "--overhaul"),
+                            (["--overhaul", "astra", "--request=" + "x" * 4001], "under 4000")):
+        code = review_main.main(["transcribe", str(recording), "--output-root",
+                                 str(tmp_path / "out"), *refused])
+        answer = json.loads(capsys.readouterr().out.splitlines()[-1])
+        assert code != 0 and not answer["ok"] and reason in answer["error"]
+    assert not calls
