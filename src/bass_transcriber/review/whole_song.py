@@ -30,7 +30,7 @@ from functools import partial
 from pathlib import Path
 from typing import cast
 
-from bass_transcriber.review import astra
+from bass_transcriber.review import astra, cover
 from bass_transcriber.review.agent import (
     describe_bass,
     describe_timing,
@@ -40,7 +40,7 @@ from bass_transcriber.review.agent import (
 )
 from bass_transcriber.review.edits import RevisionResult
 from bass_transcriber.review.guidance import load_guidance
-from bass_transcriber.review.jobs import ActiveJob, Progress, running_job
+from bass_transcriber.review.jobs import ActiveJob, Cancelled, Progress, running_job
 from bass_transcriber.review.native import NativeSongScore, legend, view
 from bass_transcriber.review.native_session import NativeSession
 from bass_transcriber.review.rewrite import Rewrite, RewriteError, read_rewrite
@@ -147,18 +147,23 @@ empty passages. reference.txt is an untouched copy. Then write report.json:
 
 def overhaul(session: NativeSession, base_version: int, request: str = "", *,
              agent: str = "claude", runner: Runner | AstraRunner | None = None,
-             progress: Progress = lambda message: None) -> Document:
-    """Run one whole-song pass with Astra or Claude. Returns what happened, for the player."""
+             progress: Progress = lambda message: None, video: Video | None = None) -> Document:
+    """Run one whole-song pass with Astra or Claude. Returns what happened, for the player.
+
+    ``video`` is a cover for Astra to look at, a file or a link to download; Claude cannot
+    watch one.
+    """
     request = checked_request(request)
     if agent not in AGENTS:
         raise ValueError(f"unknown agent {agent!r}; choose {' or '.join(AGENTS)}")
+    check_video(video, agent)
     if session.original_changed():
         raise ValueError("the project changed since its review started")
     score = session.version_score(base_version)
     guidance, _ = load_guidance("overhaul")
     if agent == "astra":
         return _astra(session, score, base_version, request, guidance,
-                      cast("AstraRunner | None", runner), progress)
+                      cast("AstraRunner | None", runner), progress, video)
     inputs = claude_inputs(session.stem_audio() is not None)
     with running_job(session, base_version, [], progress, mode="overhaul") as job:
         prompt = "\n\n".join([
@@ -183,11 +188,10 @@ def overhaul(session: NativeSession, base_version: int, request: str = "", *,
 
 
 def prepare(session: NativeSession, base_version: int, request: str = "",
-            video: Path | None = None) -> Path:
+            video: Video | None = None) -> Path:
     """Write a folder for an agent in another app. Nothing is sent anywhere."""
     request = checked_request(request)
-    if video is not None and not video.is_file():
-        raise ValueError(f"the video does not exist: {video}")
+    check_video(video)
     if session.original_changed():
         raise ValueError("the project changed since its review started")
     score = session.version_score(base_version)
@@ -195,17 +199,46 @@ def prepare(session: NativeSession, base_version: int, request: str = "",
     folder = session.root / "trials" / new_id("overhaul")
     folder.mkdir(parents=True)
     inputs = _write_folder(session, score, base_version, request, guidance, folder,
-                           copy_stem=False, video=video)
+                           copy_media=False, video=video)
     write_json(folder / "trial.json", {
         "base_version": base_version, "project_sha256": session.meta["song_sha256"],
         "request": request, "guidance": guidance, "inputs": inputs})
     return folder
 
 
+Video = Path | str  # A cover video: a file, or a link (str) that a pass downloads.
+
+
+def video_argument(text: str | None) -> Video | None:
+    """A command line's cover video: a link stays text, anything else is a path."""
+    if not text or not text.strip():
+        return None
+    return text.strip() if cover.is_link(text) else Path(text.strip().strip('"'))
+
+
+def check_video(video: Video | None, agent: str = "") -> None:
+    """Refuse a cover video that is missing, or meant for an agent that cannot watch it.
+
+    A link is only checked for its form here; see :func:`cover.check`.
+    """
+    if video is None:
+        return
+    if agent and agent != "astra":
+        raise ValueError("only Astra can watch a cover video")
+    if isinstance(video, str):
+        if not cover.is_link(video):
+            raise ValueError(f"not a video link: {video}")
+    elif not video.is_file():
+        raise ValueError(f"the video does not exist: {video}")
+
+
 def _write_folder(session: NativeSession, score: NativeSongScore, base_version: int, request: str,
-                  guidance: str, folder: Path, *, copy_stem: bool,
-                  video: Path | None = None) -> list[Document]:
-    """The score, the recording, the stem (copied or by path) and a prompt, in ``folder``."""
+                  guidance: str, folder: Path, *, copy_media: bool,
+                  video: Video | None = None) -> list[Document]:
+    """The score, the recording, the stem and video (copied or by path) and a prompt.
+
+    A link goes to a prepared folder as it is; a pass downloads it into ``folder`` first.
+    """
     archive_path, entry = session.backing()
     with zipfile.ZipFile(archive_path) as archive, archive.open(entry) as source, \
             (folder / "mix.flac").open("wb") as target:
@@ -215,13 +248,21 @@ def _write_folder(session: NativeSession, score: NativeSongScore, base_version: 
              "- mix.flac in this folder: the original recording, and the reference"]
     inputs: list[Document] = [{"kind": "mix", "offered": True}]
     if (stem := session.stem_audio()) is not None:
-        if copy_stem:  # A copy, so that nothing in the folder can change the song's own stem.
+        if copy_media:  # A copy, so that nothing in the folder can change the song's own stem.
             shutil.copyfile(stem, folder / "bass.wav")
-        where = "bass.wav in this folder" if copy_stem else str(stem.resolve())
+        where = "bass.wav in this folder" if copy_media else str(stem.resolve())
         media.append(f"- {where}: the bass, separated by a model; it may have artifacts")
         inputs.append({"kind": "stem", "offered": True})
-    if video is not None:
-        media.append(f"- {video.resolve()}: a cover. Its timing, notes and fingering may differ; "
+    if isinstance(video, str):
+        media.append(f"- {video}: a cover video online. Its timing, notes and fingering may "
+                     "differ; match phrases by ear, not by clock")
+        inputs.append({"kind": "video", "offered": True})
+    elif video is not None:
+        # A copy, so that nothing in the folder can change the player's own file.
+        if copy_media and video.parent.resolve() != folder.resolve():
+            shutil.copyfile(video, folder / cover_name(video))
+        where = f"{cover_name(video)} in this folder" if copy_media else str(video.resolve())
+        media.append(f"- {where}: a cover. Its timing, notes and fingering may differ; "
                      "match phrases by ear, not by clock")
         inputs.append({"kind": "video", "offered": True})
     prompt = "\n\n".join([*_opening(session, score, base_version, request, guidance),
@@ -233,14 +274,32 @@ def _write_folder(session: NativeSession, score: NativeSongScore, base_version: 
     return inputs
 
 
+def _stopping(job: ActiveJob) -> bool:
+    """Whether the player asked to stop, for work that cannot raise ``Cancelled`` itself."""
+    try:
+        job.check()
+    except Cancelled:
+        return True
+    return False
+
+
+def cover_name(video: Path) -> str:
+    """What a cover video is called in a pass's folder."""
+    return "cover" + video.suffix.lower()
+
+
 def _astra(session: NativeSession, score: NativeSongScore, base_version: int, request: str,
-           guidance: str, runner: AstraRunner | None, progress: Progress) -> Document:
-    """A pass by Astra, which works on files in the job folder and can hear them."""
+           guidance: str, runner: AstraRunner | None, progress: Progress,
+           video: Video | None = None) -> Document:
+    """A pass by Astra, which works on files in the job folder and can hear and see them."""
     stem = session.stem_audio() is not None
     with running_job(session, base_version, [], progress, mode="overhaul") as job:
-        job.report("Giving Astra the score and the recording")
-        _write_folder(session, score, base_version, request, guidance, job.folder, copy_stem=True)
-        instructions = astra.task(sys.executable, stem)
+        if isinstance(video, str):
+            video = cover.download(video, job.folder, job.report, partial(_stopping, job))
+        job.report("Giving Astra the score, the recording" + (" and the video" if video else ""))
+        _write_folder(session, score, base_version, request, guidance, job.folder,
+                      copy_media=True, video=video)
+        instructions = astra.task(sys.executable, stem, cover_name(video) if video else None)
         (job.folder / "task.txt").write_text(instructions, encoding="utf-8")
         job.report("Asking Astra to go through the whole song")
         run = runner or partial(astra.run_astra, cancelled=job.cancelled, timeout=TIMEOUT_SECONDS)
@@ -252,7 +311,8 @@ def _astra(session: NativeSession, score: NativeSongScore, base_version: int, re
             astra.remove_media(job.folder)
         write_json(job.folder / "answer.json", answer)
         return _publish(session, job, score, base_version, answer, lines, complete=True,
-                        request=request, guidance=guidance, inputs=astra.astra_inputs(stem))
+                        request=request, guidance=guidance,
+                        inputs=astra.astra_inputs(stem, video is not None))
 
 
 def publish(folder: Path) -> Document:
@@ -292,9 +352,11 @@ def agents_of(song: Path | None) -> list[Document]:
         "BASS_REVIEW_CLAUDE")
     return [
         {"id": "astra", "name": astra.NAME, "available": bool(codex), "hears": True,
+         "watches": True,
          "usage": "ChatGPT (Codex)", "inputs": astra.astra_inputs(stem),
          **({} if codex else {"reason": "Install the Codex CLI and sign in to use Astra."})},
         {"id": "claude", "name": "Claude", "available": bool(claude), "hears": False,
+         "watches": False,
          "usage": "Claude Code", "inputs": claude_inputs(stem),
          **({} if claude else {"reason": "Install Claude Code and sign in to use Claude."})},
     ]

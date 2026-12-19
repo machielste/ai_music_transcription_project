@@ -42,6 +42,7 @@ POLL_SECONDS = 2.0
 MAX_PROGRESS_CHARS = 220
 KEEP_OUTPUT_BYTES = 1 << 20
 MEDIA_SUFFIXES = {".flac", ".wav", ".mp3", ".ogg", ".m4a", ".npy", ".npz"}
+VIDEO_SUFFIXES = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi"}
 
 ASTRA_TASK = """\
 Work only in this folder. Read prompt.txt and complete the whole-song assignment in score.txt \
@@ -79,23 +80,35 @@ def model() -> str:
     return os.environ.get("BASS_REVIEW_ASTRA_MODEL") or MODEL
 
 
-def task(python: str, stem: bool) -> str:
+COVER_TASK = """
+{cover} is a video of someone playing this part. To see it, extract stills with FFmpeg and look \
+at them as images; a frame you have not looked at is not evidence. Images also stay in your \
+context, so look where it matters.
+"""
+
+
+def task(python: str, stem: bool, cover: str | None = None) -> str:
+    """The instructions for a pass; ``cover`` names a video copied into its folder."""
     media = "both mix.flac and bass.wav" if stem else "mix.flac"
-    return ASTRA_TASK.format(python=python, media=media)
+    text = ASTRA_TASK.format(python=python, media=media)
+    return text + COVER_TASK.format(cover=cover) if cover else text
 
 
-def astra_inputs(stem: bool) -> list[Document]:
+def astra_inputs(stem: bool, video: bool = False) -> list[Document]:
     """What an Astra pass is given, and what stays on this computer. Shown before it starts."""
-    return [
+    inputs: list[Document] = [
         {"kind": "score", "sent": True, "detail": "Every note of the chosen version as text"},
         {"kind": "mix", "sent": True,
          "detail": "Excerpts of the recording that Astra chooses to hear"},
         {"kind": "stem", "sent": stem,
          "detail": "Excerpts of the bass stem" if stem else "No bass stem was kept for this song"},
-        {"kind": "files", "sent": False,
-         "detail": "The files stay here; Astra measures them with its own scripts in the pass's "
-                   "folder"},
     ]
+    if video:
+        inputs.append({"kind": "video", "sent": True,
+                       "detail": "Stills from your cover video that Astra chooses to see"})
+    return [*inputs, {"kind": "files", "sent": False,
+                      "detail": "The files stay here; Astra measures them with its own scripts "
+                                "in the pass's folder"}]
 
 
 def command(executable: str, folder: Path) -> list[str]:
@@ -298,9 +311,9 @@ def clip_seconds(data_url: str) -> float:
 
 
 def remove_media(folder: Path) -> None:
-    """Delete the pass's copies of the recording and Astra's audio caches; keep the rest."""
+    """Delete the pass's copies of the recording and video and Astra's audio caches."""
     for file in folder.rglob("*"):
-        if file.is_file() and file.suffix.lower() in MEDIA_SUFFIXES:
+        if file.is_file() and file.suffix.lower() in MEDIA_SUFFIXES | VIDEO_SUFFIXES:
             file.unlink(missing_ok=True)
 
 

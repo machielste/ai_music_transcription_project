@@ -119,6 +119,37 @@ def test_astra_without_a_stem_hears_only_the_recording(project: Path) -> None:  
     assert whole_song.overhaul(session, 1, agent="astra", runner=fake)["state"] == "no_changes"
 
 
+def test_astra_can_look_at_a_cover_video_and_only_astra(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],  # noqa: F811
+) -> None:
+    session = native(project)
+    video = tmp_path / "My Cover.MP4"
+    video.write_bytes(b"frames")
+
+    def fake(folder: Path, instructions: str, progress: Any) -> dict[str, Any]:
+        assert (folder / "cover.mp4").read_bytes() == b"frames"
+        assert "cover.mp4 is a video of someone playing this part" in instructions
+        assert "- cover.mp4 in this folder: a cover" in (folder / "prompt.txt").read_text(
+            encoding="utf-8")
+        return {"summary": "Nothing to do"}
+
+    assert whole_song.overhaul(session, 1, agent="astra", runner=fake, video=video)[
+        "state"] == "no_changes"
+    folder = next((session.root / "jobs").iterdir())
+    assert not (folder / "cover.mp4").exists() and video.read_bytes() == b"frames"
+    assert "cover" not in astra.task("python", True)
+    assert [i["kind"] for i in astra.astra_inputs(True, video=True) if i["sent"]] == [
+        "score", "mix", "stem", "video"]
+    with pytest.raises(ValueError, match="only Astra"):
+        whole_song.overhaul(session, 1, agent="claude", video=video)
+    with pytest.raises(ValueError, match="does not exist"):
+        whole_song.overhaul(session, 1, agent="astra", video=tmp_path / "gone.mp4")
+    assert [a["watches"] for a in whole_song.agents_of(None)] == [True, False]
+    code = review_main.main(["overhaul", "run", str(project), "--version", "1",
+                             "--agent", "claude", "--video", str(video)])
+    assert code != 0 and "only Astra" in json.loads(capsys.readouterr().out)["error"]
+
+
 def test_a_failed_astra_pass_changes_nothing_and_cleans_up(project: Path) -> None:  # noqa: F811
     session = native(project)
 
@@ -321,10 +352,23 @@ def test_a_recording_becomes_version_1_and_then_version_2(
                              "--overhaul", "claude", "--request= The intro is slapped. "])
     assert code == 0 and json.loads(capsys.readouterr().out.splitlines()[-1])["ok"]
     assert passes[-1] == {"version": 1, "agent": "claude", "request": "The intro is slapped."}
+    video = tmp_path / "cover.mp4"
+    video.write_bytes(b"frames")
+    seen_video: list[Any] = []
+    monkeypatch.setattr(whole_song, "overhaul",
+                        lambda *a, **k: seen_video.append(k["video"]) or {"state": "done"})
+    code = review_main.main(["transcribe", str(recording), "--output-root", str(tmp_path / "out"),
+                             "--overhaul", "astra", "--video", str(video)])
+    assert code == 0 and seen_video == [video]
+    capsys.readouterr()
     # A request that cannot be used is refused before minutes of transcribing.
     calls.clear()
     for refused, reason in ((["--request=Slapped."], "--overhaul"),
-                            (["--overhaul", "astra", "--request=" + "x" * 4001], "under 4000")):
+                            (["--overhaul", "astra", "--request=" + "x" * 4001], "under 4000"),
+                            (["--video", str(video)], "--overhaul"),
+                            (["--overhaul", "claude", "--video", str(video)], "only Astra"),
+                            (["--overhaul", "astra", "--video", str(tmp_path / "gone.mp4")],
+                             "does not exist")):
         code = review_main.main(["transcribe", str(recording), "--output-root",
                                  str(tmp_path / "out"), *refused])
         answer = json.loads(capsys.readouterr().out.splitlines()[-1])

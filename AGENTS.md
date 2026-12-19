@@ -119,7 +119,9 @@ should cover `tests/test_tonelib.py`. Changes to the `.basstab` format need
 `tests/fixtures/basstab_contract.json`. Review engine changes should cover
 `tests/test_review.py`; mock the Claude and Astra runners rather than calling
 `claude` or `codex` in tests. A real Codex run spends the user's ChatGPT plan;
-`tests/conftest.py` points `BASS_REVIEW_CODEX` at a missing file so none can start. Prefer existing fixtures and mocked model inference for routine
+`tests/conftest.py` points `BASS_REVIEW_CODEX` at a missing file so none can start.
+Cover video links are downloaded with yt-dlp (`review/cover.py`); tests replace the
+`yt_dlp` module, as `tests/test_cover.py` does, so that no test reaches the network. Prefer existing fixtures and mocked model inference for routine
 verification. Run expensive transcription only when needed to establish behavior
 that those checks cannot cover.
 

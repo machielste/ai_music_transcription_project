@@ -67,8 +67,8 @@ def build_parser() -> argparse.ArgumentParser:
         way.add_argument("--request", default="", help="what you want for this song")
         if action == "run":
             way.add_argument("--agent", choices=AGENTS, default="astra")
-        if action == "prepare":
-            way.add_argument("--video", type=Path, help="a local cover video")
+        way.add_argument("--video", help="a cover video file or link, such as a YouTube "
+                                          "video; a run needs Astra")
     ways.add_parser("publish", help="publish a prepared folder's edited score").add_argument(
         "folder", type=Path)
     ways.add_parser("inputs", help="the agents that can overhaul a song, and what each gets; "
@@ -89,6 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="run a whole-song pass over version 1 with this agent")
     transcribe.add_argument("--request", default="",
                             help="what you want from the --overhaul pass for this song")
+    transcribe.add_argument("--video",
+                            help="a cover video file or link for an --overhaul astra pass")
     guidance = commands.add_parser("guidance", help="show or change the standing instructions")
     guidance.add_argument("--mode", choices=tuple(DEFAULTS), default="review")
     steps = guidance.add_subparsers(dest="action", required=True)
@@ -146,10 +148,11 @@ def _overhaul(args: argparse.Namespace) -> dict[str, Any]:
     if not isinstance(session, NativeSession):
         raise ValueError("an overhaul needs a .basstab project; convert this song first")
     if args.action == "prepare":
-        folder = whole_song.prepare(session, args.version, args.request, args.video)
+        folder = whole_song.prepare(session, args.version, args.request,
+                                    whole_song.video_argument(args.video))
         return {"folder": str(folder)}
     result = whole_song.overhaul(session, args.version, args.request, agent=args.agent,
-                                 progress=_progress)
+                                 progress=_progress, video=whole_song.video_argument(args.video))
     return {"event": "done", "result": result, "status": session.status()}
 
 
@@ -167,8 +170,15 @@ def _transcribe(args: argparse.Namespace) -> dict[str, Any]:
     if not audio.is_file():
         raise ValueError(f"recording not found: {audio}")
     request = whole_song.checked_request(args.request)  # Refused now, not after transcribing.
-    if request and not args.overhaul:
-        raise ValueError("a request is for the AI pass; give --overhaul as well")
+    video = whole_song.video_argument(args.video)
+    if (request or video) and not args.overhaul:
+        raise ValueError("a request or video is for the AI pass; give --overhaul as well")
+    whole_song.check_video(video, args.overhaul or "")
+    if isinstance(video, str):  # Found out now rather than after minutes of transcribing.
+        from bass_transcriber.review import cover
+
+        _progress("Checking the cover video")
+        _progress(f"Cover video: {cover.check(video)}")
     strings = len(strings_for(args.strings == 5, args.tuning))
     folder = create_run_folder(audio.resolve(), args.output_root, strings,
                                args.fingering_profile, tuning=args.tuning)
@@ -194,7 +204,7 @@ def _transcribe(args: argparse.Namespace) -> dict[str, Any]:
         assert isinstance(session, NativeSession)
         try:
             answer["result"] = whole_song.overhaul(session, 1, request, agent=args.overhaul,
-                                                   progress=_progress)
+                                                   progress=_progress, video=video)
         except Exception as error:  # Version 1 stands; say why there is no version 2.
             answer["overhaul_error"] = str(error) or type(error).__name__
         answer["status"] = session.status()

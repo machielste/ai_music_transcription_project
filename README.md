@@ -537,27 +537,37 @@ uv run python -m bass_transcriber.review overhaul run "Song.basstab" --version 1
 - **`astra`** (the default): GPT-6.3 Astra through the Codex CLI, with your ChatGPT
   plan's usage. It works on files in the pass's job folder: the score, a copy of the
   recording and of the stem, and the overhaul prompt. With Codex code mode it hears
-  the excerpts it cuts itself and measures the rest with its own scripts. Its task
+  the excerpts it cuts itself and measures the rest with its own scripts. With
+  `--video "cover.mp4"` it also gets a copy of a cover video, as `cover.mp4`, and looks
+  at stills it extracts from it; that helps with fingering in tricky passages when the
+  cover clearly shows the player's hands. `--video` also takes a link, such as a
+  YouTube video: the pass first downloads it into its folder with yt-dlp, at up to
+  1080p with the highest frame rate available (H.264 and AAC where they exist). A
+  playlist, a live stream or a video over 30 minutes is refused. yt-dlp needs Deno or
+  Node.js on the PATH for YouTube, and YouTube changes often: when downloads that used
+  to work fail, update it with `uv lock --upgrade-package yt-dlp` and `uv sync`.
+  Downloading may be against a site's terms; it is meant for your own reference copy. Its task
   keeps it under about ten minutes of audio, because a Codex session full of audio
   can start compacting without shrinking and use up the plan within minutes. The
   runner reads Codex's session file as it grows: Astra's notes become the progress,
   the first compaction stops the pass, and a pass in which no audio reached the
-  model publishes nothing. Afterwards the copies of the recording and stem and
+  model publishes nothing. Afterwards the copies of the recording, stem and video and
   Astra's audio caches are deleted; its scripts in `work/`, its report and the
   Codex session id stay. A whole song takes about 5–10 minutes.
 - **`claude`**: Claude Code with your normal Claude usage. Claude gets the notes and
   numbers measured from the stem or recording. No audio or video is sent, so it can
-  neither hear nor watch.
+  neither hear nor watch, and `--video` is refused.
 
 Astra needs the Codex CLI on PATH and signed in. `BASS_REVIEW_CODEX` points to a
 specific `codex` executable, `BASS_REVIEW_ASTRA_MODEL` and `BASS_REVIEW_ASTRA_EFFORT`
 change the model (`gpt-6.3-astra`) and the reasoning effort (Codex's default). Codex
 runs with `--approve-for-me`, so its automatic reviewer approves Astra's commands,
-and with AGENTS.md files ignored. Excerpts of the recording and stem are sent to
-OpenAI during a pass.
+and with AGENTS.md files ignored. Excerpts of the recording and stem, and stills from
+a cover video, are sent to OpenAI during a pass. A linked video is downloaded from
+its site on this computer; only the stills Astra looks at are sent.
 
-For an agent in another app, `overhaul prepare` (same options, and
-`--video "cover.mp4"`) writes a folder with a prompt, the recording and `score.txt`;
+For an agent in another app, `overhaul prepare` (the same options; a video file stays
+where it is, and a link is passed on as a link) writes a folder with a prompt, the recording and `score.txt`;
 nothing is sent anywhere. Give the agent the folder and the media, let it edit
 `score.txt`, and run `overhaul publish "<folder>"`. `overhaul inputs "Song.basstab"`
 lists the agents, whether each can run, and what each would be given.
@@ -581,8 +591,10 @@ named like `song.4-string-DADG.combined`. The AI passes call the two D strings D
 D2. Drop D is offered only here and in the player, not in `generate`, the desktop
 window or the Explorer menu. With `--overhaul astra` or `claude` that agent
 then goes over the whole song and makes version 2, following the standing overhaul
-instructions and the optional `--request`, as an AI Overhaul would. A request that
-is too long, or one without `--overhaul`, is refused before transcribing starts. Progress lines come first, and
+instructions, the optional `--request` and, for Astra, an optional `--video`, as an AI
+Overhaul would. A request that is too long, a missing video, a video for Claude, or
+either without `--overhaul`, is refused before transcribing starts; so is a link that
+yt-dlp cannot download, which it checks without downloading. Progress lines come first, and
 `{"event": "project", "path": ...}` as soon as the project exists. If the pass fails
 or is cancelled, version 1 stays and the answer gives `overhaul_error`.
 

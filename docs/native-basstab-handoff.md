@@ -120,7 +120,8 @@ earlier versions are information rather than answers to hide. The facts behind i
   configuration format. Codex configures MCP servers differently. That is untested.
 - **The prompt.** `_CLAUDE_MEDIA` in `whole_song.py` says that the agent cannot hear. Choose
   this section per runner, and only promise media that the runner really delivers.
-- **The command line.** `overhaul run` has no `--runner` or `--video` yet, and
+- **The command line.** `overhaul run` has no `--runner` (`--video`, for Astra only,
+  came on 19 December), and
   `overhaul inputs` (`claude_inputs`) always describes Claude.
 - **The player.** `overhaul_plan` in `tab_player/tabplayer/review.py` names Claude Code as
   the fixed runner. The start request carries only song, version and request. The dialog
