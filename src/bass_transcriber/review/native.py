@@ -415,11 +415,8 @@ def notes_by_line(score: NativeSongScore) -> dict[int, list[ScoreNote]]:
 def view(score: NativeSongScore) -> str:
     """The whole song, one bar per line, so repeated passages look alike."""
     lines = notes_by_line(score)
-    first, last = min(lines), max(lines)
-    if score.grid.has_bars:
-        first, last = min(first, 1), max(last, len(score.grid.downbeats))
     rows: list[str] = []
-    for empty, group in groupby(range(first, last + 1), key=lambda line: line not in lines):
+    for empty, group in groupby(line_numbers(score, lines), key=lambda line: line not in lines):
         numbers = list(group)
         if empty:
             head = label(score, numbers[0])
@@ -428,6 +425,39 @@ def view(score: NativeSongScore) -> str:
             rows.append(f"{head} {_clock(score.bar_start_seconds(numbers[0]))} | -")
         else:
             rows += [line_text(score, number, lines[number]) for number in numbers]
+    return "\n".join(rows)
+
+
+def line_numbers(score: NativeSongScore, lines: Mapping[int, object]) -> range:
+    """The view's lines: every bar from bar 1 to the last detected one, and any with notes."""
+    first, last = min(lines), max(lines)
+    if score.grid.has_bars:
+        first, last = min(first, 1), max(last, len(score.grid.downbeats))
+    return range(first, last + 1)
+
+
+BEAT_TABLE_HEADING = ("# Beat times in seconds. Each line: a bar of score.txt, the start of each "
+                      "of its beats, then | and the time the bar ends.")
+
+
+def beat_table(score: NativeSongScore) -> str | None:
+    """When each beat of the view falls, one line per line of the view; ``None`` without beats.
+
+    The view gives a line's start and its notes' beats. Between bar lines the beats are
+    uneven, so an agent measuring the recording in seconds needs every beat to place
+    an attack, and every line's start, also inside a run of empty bars.
+    """
+    grid = score.grid
+    if not grid.has_beats:
+        return None
+    rows = [BEAT_TABLE_HEADING]
+    for number in line_numbers(score, notes_by_line(score)):
+        if grid.has_bars:
+            first, end = grid.bar_start(number), grid.bar_start(number + 1)
+        else:
+            first, end = number * BEATS_PER_LINE, (number + 1) * BEATS_PER_LINE
+        starts = " ".join(_seconds(grid.seconds_at(beat)) for beat in range(first, end))
+        rows.append(f"{label(score, number)} {starts} | {_seconds(grid.seconds_at(end))}")
     return "\n".join(rows)
 
 
@@ -467,6 +497,11 @@ def shown_timing(score: NativeSongScore, note: ScoreNote) -> tuple[str, str]:
 
 def _number(value: float) -> str:
     return f"{round(value, 3) + 0.0:g}"
+
+
+def _seconds(seconds: float) -> str:
+    """Seconds as the beat table prints them; a pickup's beats can lie before 0:00."""
+    return f"{round(seconds, 3) + 0.0:.3f}"
 
 
 def _clock(seconds: float) -> str:

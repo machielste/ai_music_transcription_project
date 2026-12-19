@@ -567,8 +567,8 @@ a cover video, are sent to OpenAI during a pass. A linked video is downloaded fr
 its site on this computer; only the stills Astra looks at are sent.
 
 For an agent in another app, `overhaul prepare` (the same options; a video file stays
-where it is, and a link is passed on as a link) writes a folder with a prompt, the recording and `score.txt`;
-nothing is sent anywhere. Give the agent the folder and the media, let it edit
+where it is, and a link is passed on as a link) writes a folder with a prompt, the recording, `score.txt` and
+`beats.txt`, the time of every beat; nothing is sent anywhere. Give the agent the folder and the media, let it edit
 `score.txt`, and run `overhaul publish "<folder>"`. `overhaul inputs "Song.basstab"`
 lists the agents, whether each can run, and what each would be given.
 

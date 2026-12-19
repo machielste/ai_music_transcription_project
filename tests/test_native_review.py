@@ -22,7 +22,14 @@ from bass_transcriber.review import agent
 from bass_transcriber.review.__main__ import main as review_cli
 from bass_transcriber.review.edits import Edit, RevisionResult, apply_edits, parse_edits
 from bass_transcriber.review.jobs import Cancelled
-from bass_transcriber.review.native import BeatGrid, NativeSongScore, line_text, token, view
+from bass_transcriber.review.native import (
+    BeatGrid,
+    NativeSongScore,
+    beat_table,
+    line_text,
+    token,
+    view,
+)
 from bass_transcriber.review.native_session import NativeSession
 from bass_transcriber.review.score import ScoreNote
 from bass_transcriber.review.session import exclusive, load_session, open_session
@@ -108,6 +115,28 @@ def test_the_view_reads_like_tablature_and_marks_techniques() -> None:
                         "4@D:5/1>9#n5")
     assert "1@E:5/1[P]~0#n6" in lines[2]
     assert lines[4].startswith("b4 to b5 ") and lines[4].endswith(" | -")
+
+
+def test_the_beat_table_times_every_beat_of_every_line() -> None:
+    score = song_score()
+    table = beat_table(score)
+    assert table is not None
+    rows = {row.split()[0]: row for row in table.splitlines()[1:]}
+    # Every bar, also the ones that the view joins into "b4 to b5".
+    assert list(rows) == ["b0", "b1", "b2", "b3", "b4", "b5"]
+    assert rows["b1"] == " ".join(["b1", *(f"{t:.3f}" for t in TIMES[2:6]), "|", f"{TIMES[6]:.3f}"])
+    assert rows["b4"].startswith(f"b4 {TIMES[14]:.3f} ")
+    for name, row in rows.items():
+        starts, end = row.split(" | ")
+        times = [float(t) for t in starts.split()[1:]]
+        assert len(times) == 4 and times == sorted(times) and float(end) > times[-1]
+        for beat, seconds in enumerate(times, start=1):  # The view's beats, timed by the table.
+            if seconds > 0:
+                assert score.seconds_of(f"{name}:{beat}") == pytest.approx(seconds, abs=0.0006)
+    beats_only = song_score(beats=tuple(replace(b, bar=False) for b in BEATS))
+    table = beat_table(beats_only)
+    assert table is not None and table.splitlines()[1].startswith(f"beats1 {TIMES[0]:.3f} ")
+    assert beat_table(song_score(beats=())) is None
 
 
 def test_songs_without_bars_or_beats_are_still_readable() -> None:

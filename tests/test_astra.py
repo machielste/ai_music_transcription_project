@@ -84,7 +84,7 @@ def test_astra_works_on_files_and_its_score_becomes_the_next_version(project: Pa
     assert result["uncertain"] == [{"time": 1.0, "note": "(0:01 to 0:02.5) Busy"},
                                    {"time": 3.0, "note": "Twice"}, {"time": 4.0, "note": "Twice"}]
     assert "I hear a muted note at 0:02." in messages
-    assert {"mix.flac", "bass.wav", "score.txt", "reference.txt", "prompt.txt"} <= set(
+    assert {"mix.flac", "bass.wav", "score.txt", "reference.txt", "beats.txt", "prompt.txt"} <= set(
         seen["files"])
     assert seen["stem"] == b"the stem"
     assert "- bass.wav in this folder: the bass" in seen["prompt"]

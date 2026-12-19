@@ -63,8 +63,8 @@ There are two routes. Both end in the same validator and version writer.
    that was kept) and `check_lines` (reads lines back and reports mistakes). Claude gets
    text and numbers only: no audio, pictures or video.
 2. **`overhaul prepare`** and **`overhaul publish`**, for an agent in another app. Prepare
-   writes a folder with `prompt.txt`, `score.txt`, an untouched `reference.txt` and
-   `mix.flac`. The agent edits `score.txt` and writes `report.json`. Publish validates
+   writes a folder with `prompt.txt`, `score.txt`, an untouched `reference.txt`,
+   `beats.txt` (when each beat falls, in seconds) and `mix.flac`. The agent edits `score.txt` and writes `report.json`. Publish validates
    them and adds the next version.
 
 The agent returns whole bars, as lines like this:
@@ -93,7 +93,7 @@ earlier versions are information rather than answers to hide. The facts behind i
 
 - **Keep the test fair.** A prepared folder sits inside the review folder, next to the
   other versions, and the stem's own folder holds earlier answers too. Run the agent on a
-  copy elsewhere that holds only `prompt.txt`, `score.txt`, `reference.txt`, the mix and
+  copy elsewhere that holds only `prompt.txt`, `score.txt`, `reference.txt`, `beats.txt`, the mix and
   the stem (and a cover video, if any), with their paths corrected in the prompt.
 - **Audio reaches Astra only through Codex code mode.** `codex exec --enable code_mode`
   gives an `exec` tool whose `audio()` helper sends clips as audio input. A path in a

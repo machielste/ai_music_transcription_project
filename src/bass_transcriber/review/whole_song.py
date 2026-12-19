@@ -41,7 +41,7 @@ from bass_transcriber.review.agent import (
 from bass_transcriber.review.edits import RevisionResult
 from bass_transcriber.review.guidance import load_guidance
 from bass_transcriber.review.jobs import ActiveJob, Cancelled, Progress, running_job
-from bass_transcriber.review.native import NativeSongScore, legend, view
+from bass_transcriber.review.native import NativeSongScore, beat_table, legend, view
 from bass_transcriber.review.native_session import NativeSession
 from bass_transcriber.review.rewrite import Rewrite, RewriteError, read_rewrite
 from bass_transcriber.review.session import (
@@ -271,6 +271,8 @@ def _write_folder(session: NativeSession, score: NativeSongScore, base_version: 
     (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
     for name in ("score.txt", "reference.txt"):
         (folder / name).write_text(view(score) + "\n", encoding="utf-8")
+    if (beats := beat_table(score)) is not None:
+        (folder / "beats.txt").write_text(beats + "\n", encoding="utf-8")
     return inputs
 
 
@@ -458,9 +460,17 @@ def _opening(session: NativeSession, score: NativeSongScore, version: int, reque
     return sections
 
 
+_BEATS_FILE = """\
+beats.txt lists when every beat falls, in seconds on the recording, with one line for
+each line of score.txt: the start of each beat, from beat 1 at the bar line, then "|"
+and the time the line ends. Use it to convert between beats and seconds. Editing it
+changes nothing."""
+
+
 def _score_sections(score: NativeSongScore, *, inline: bool = True) -> list[str]:
     if not inline:
-        return ["## Notation in score.txt", legend(score)]
+        beats = [_BEATS_FILE] if score.grid.has_beats else []
+        return ["## Notation in score.txt", legend(score), *beats]
     return ["## The score", legend(score), "```\n" + view(score) + "\n```"]
 
 

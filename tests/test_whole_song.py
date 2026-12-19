@@ -265,6 +265,8 @@ def test_a_prepared_folder_goes_to_another_agent_and_back(
     assert (folder / "mix.flac").read_bytes() == (tmp_path / "take.flac").read_bytes()
     score = folder / "score.txt"
     assert score.read_text() == (folder / "reference.txt").read_text()
+    assert "beats.txt lists when every beat falls" in prompt
+    assert (folder / "beats.txt").read_text(encoding="utf-8").splitlines()[2].startswith("b1 ")
     assert _cli(capsys, "overhaul", "publish", folder)["result"]["state"] == "no_changes"
 
     score.write_text(score.read_text().replace("2@A:4/1#n3", "2@A:4/1[SX]#n3"), encoding="utf-8")
