@@ -600,8 +600,9 @@ or is cancelled, version 1 stays and the answer gives `overhaul_error`.
 
 Text that still reads the same keeps its exact times, and bars that are not
 returned stay as they are. Notes the player asked for are put back if a pass changes
-them. An unreadable line leaves its bar unchanged and is listed; if more than a
-tenth of the lines are unreadable, or a prepared score lost bars, nothing is saved.
+them. An unreadable line leaves its bar unchanged and is listed, also in a complete
+score; if more than a tenth of the lines are unreadable, or a complete score (from
+Astra or a prepared folder) has no line at all for a bar with notes, nothing is saved.
 The answer stays in the session's `jobs` folder either way. Standing instructions
 are separate from those for comments: `guidance --mode overhaul show|set|reset`.
 The default prioritizes a faithful performance and favors playable positions when

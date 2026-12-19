@@ -387,8 +387,8 @@ between beats 2 and 3, is played on the A string at fret 7, lasts half a beat, i
 slapped and slides to fret 9. Marks: S slap, P pop, X ghost (muted, no pitch),
 H harmonic, A pinch harmonic, M palm mute, B bend. ">9" is a slide that lands on
 fret 9, "~3" one that trails off towards fret 3. "*" before the # marks a note the
-player asked for. Bar 1 is the first downbeat; pickup notes are in bar 0. Runs of
-empty bars share one line ("-")."""
+player asked for. Bar 1 is the first downbeat; pickup notes are in bar 0. A bar
+without notes reads "-", also when you empty one; runs of empty bars share one line."""
 
 BEAT_LEGEND = """\
 This recording has beats but no known bar lines, so each line holds four beats and

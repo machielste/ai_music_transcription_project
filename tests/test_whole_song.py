@@ -128,6 +128,19 @@ def test_a_truncated_file_is_refused() -> None:
         rewrite(score, *view(score).splitlines()[:2], complete=True)
 
 
+def test_an_unreadable_bar_of_a_complete_score_stays_as_it_was() -> None:
+    score = song_score()
+    lines = [text.partition("|")[0] + "|" if text.startswith("b2 ") else text
+             for text in view(score).splitlines()]
+    result = rewrite(score, *lines, complete=True)
+    assert len(result.rejected) == 1
+    assert result.rejected[0].startswith("b2 ")
+    assert result.rejected[0].endswith('write "-" for an empty bar')
+    assert result.changes == () and untouched_notes(result, score)
+    with pytest.raises(RewriteError, match="1 bars with notes are missing"):
+        rewrite(score, *(text for text in lines if not text.startswith("b2 ")), complete=True)
+
+
 def test_what_the_player_asked_for_is_put_back() -> None:
     score = edit(song_score(), {"op": "change", "note": "n3", "techniques": ["pop"]}).score
     result = rewrite(score, "b1 | 1@E:5/1#n2 2@A:4/0.5#n3 2.5@A:5/0.5 3@A:7/1#n4")

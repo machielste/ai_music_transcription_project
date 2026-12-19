@@ -60,13 +60,18 @@ class Rewrite:
 
 def read_rewrite(base: NativeSongScore, lines: Iterable[str], *, new_id_prefix: str,
                  complete: bool = False) -> Rewrite:
-    """Apply rewritten lines. ``complete`` requires every bar that had notes."""
+    """Apply rewritten lines. ``complete`` requires every bar that had notes.
+
+    A bar whose line is there but cannot be read counts as returned: it stays
+    unchanged and the line is reported, so one slip does not cost a whole pass.
+    """
     original = notes_by_line(base)
     names = {label(base, number): number for number in original}
     written: dict[int, list[ScoreNote]] = {}
     mentioned: set[str] = set()
     rejected: list[str] = []
     seen: set[int] = set()
+    named: set[int] = set()  # Bars that a line names, readable or not.
     count = added = 0
     for raw in lines:
         text = raw.strip()
@@ -75,6 +80,9 @@ def read_rewrite(base: NativeSongScore, lines: Iterable[str], *, new_id_prefix: 
         count += 1
         try:
             first, last, body = _split(base, text)
+            named |= set(range(first, last + 1))
+            if not body:
+                raise ValueError('write "-" for an empty bar')
             if body == "-":
                 span = range(first, last + 1)
             elif first != last:
@@ -99,7 +107,7 @@ def read_rewrite(base: NativeSongScore, lines: Iterable[str], *, new_id_prefix: 
         mentioned |= set(ids)
         for number in span:
             written[number] = notes if number == first else []
-    missing = sorted(set(original) - seen)
+    missing = sorted(set(original) - named)
     if complete and missing:
         raise RewriteError(
             f"{len(missing)} bars with notes are missing; keep every line, also unchanged ones",
@@ -129,10 +137,7 @@ def _split(base: NativeSongScore, text: str) -> tuple[int, int, str]:
         raise ValueError('a line reads "b12 0:31.2 | notes"')
     first = _line_number(base, match[1])
     last = _line_number(base, match[2]) if match[2] else first
-    body = body.strip()
-    if not body:
-        raise ValueError('write "-" for an empty bar')
-    return first, last, body
+    return first, last, body.strip()
 
 
 def _line_number(base: NativeSongScore, name: str) -> int:

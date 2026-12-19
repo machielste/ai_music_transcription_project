@@ -119,6 +119,28 @@ def test_astra_without_a_stem_hears_only_the_recording(project: Path) -> None:  
     assert whole_song.overhaul(session, 1, agent="astra", runner=fake)["state"] == "no_changes"
 
 
+def test_a_bar_astra_wrote_wrongly_stays_and_the_rest_is_published(project: Path) -> None:  # noqa: F811
+    session = native(project)
+
+    def fake(folder: Path, instructions: str, progress: Any) -> dict[str, Any]:
+        assert "also when you empty one" in (folder / "prompt.txt").read_text(encoding="utf-8")
+        score = folder / "score.txt"
+        lines = score.read_text(encoding="utf-8").replace(
+            "2@A:4/1#n3", "2@A:4/1[SX]#n3").splitlines()
+        last = max(i for i, text in enumerate(lines) if not text.endswith("| -"))
+        assert "#n3" not in lines[last]
+        lines[last] = lines[last].partition("|")[0] + "|"  # Emptied, but without the "-".
+        score.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return {"summary": "A slapped ghost, and the last bar emptied"}
+
+    result = whole_song.overhaul(session, 1, agent="astra", runner=fake)
+    assert result["state"] == "done" and result["version"] == 2
+    assert result["kinds"] == {"technique": 1}
+    assert len(result["rejected_lines"]) == 1
+    assert result["rejected_lines"][0].endswith('write "-" for an empty bar')
+    assert len(session.version_score(2).notes) == len(session.version_score(1).notes)
+
+
 def test_astra_can_look_at_a_cover_video_and_only_astra(
     project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],  # noqa: F811
 ) -> None:
