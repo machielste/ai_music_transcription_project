@@ -95,9 +95,6 @@ substitute for checking the registration context.
   filename extension and case. Do not substitute random IDs or content hashes.
   The proprietary format is inferred; verify compatibility-sensitive changes in
   the installed app as well as in archive tests.
-- Names such as `01-SUM~1` in ToneLib's recent list are Windows 8.3 aliases, not
-  song IDs. Check their resolution before attributing failures to ID collisions.
-  ToneLib's internal File → Open → Browse worked when external opening did not.
 - Respect the deferred near-silence false-note issue in `KNOWN_ISSUES.md`; do not
   change carryover defaults or add a complex detector as an unrelated fix.
 - Songs whose meter is unknown keep their detected beats unrepaired, which gives

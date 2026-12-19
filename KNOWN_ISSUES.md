@@ -83,43 +83,6 @@ After installation through the PowerShell wrapper, Explorer was visually verifie
 to display all six choices in both ToneLib Only and Debug. All 40 menu and
 fingering tests pass.
 
-## ToneLib stays on an earlier song when opened through Windows
-
-**Status: observed in the installed ToneLib Jam; use its internal file picker.**
-
-Not rechecked since 2026-10-14. Since 2026-12-18 new songs are Tab Player projects
-and ToneLib files are optional, so this affects only songs exported to ToneLib.
-
-On 2026-10-14, opening another generated album project through Windows did not
-switch to the requested song. ToneLib continued to show the startup filename
-`01-SUM~1`. The same problem occurred when passing the requested project path
-to the installed `ToneLib-Jam.exe` launcher. The user also reports a confirmation
-about losing changes followed by the previous song appearing again; that exact
-confirmation sequence was not reproduced during the check with no pending edits.
-
-Opening `02 - Kusuri wo Takusan.bass.song` using ToneLib's **Open → Browse**
-successfully changed the filename, backing waveform, and tempo (105 to 126 BPM).
-The same internal picker also successfully loaded `03 - Nani mo Iranai.bass.song`
-with its different waveform and 103 BPM tempo.
-The album archives contain distinct titles, score data, and embedded-audio
-identifiers. No audio filename-hash collisions between different recording names
-were found in the inspected local projects, and the bundled template has no
-project-wide song ID. All 11 ToneLib exporter tests passed.
-
-This points to ToneLib's handling of files opened from Windows while an instance
-is running. The precise internal cause remains unconfirmed; it is not evidence
-for changing the export's audio IDs or inventing a new song ID.
-
-The short names shown in ToneLib's recent-song list are Windows 8.3 aliases.
-Calling `GetShortPathNameW` on the album files reproduced the displayed folder
-`1977-S~1.COM` and filenames such as `01-SUM~1.SON` and `04-TOK~1.SON`.
-`GetLongPathNameW` resolved each of the first four aliases back to its correct,
-distinct original file. `.COM` here abbreviates the folder's `.combined` suffix;
-it is not a website. These aliases explain the displayed names, but their valid
-resolution does not by itself explain the failure to switch songs.
-
-**Workaround:** use **File → Open → Browse** inside ToneLib to switch songs.
-
 ## Repeated false notes during near-silent bass passages
 
 **Priority: low. Status: documented; remediation deferred.**
