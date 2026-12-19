@@ -118,6 +118,27 @@ Separately, `review transcribe` returns the draft's `warnings` in the final
 JSON. The player's `tabplayer/review.py` drops them in `_outcome`. Check the
 run's `*.bass.debug.json` for pitches excluded by tuning and pruned chords.
 
+## Astra's listening helper has not run in a live Codex session
+
+**Status: open. Added 2026-12-20; offline tests only.**
+
+`review/listen.js` follows the code-mode tool declarations recorded in the
+19 December sessions: `tools.exec_command` with `login`, `max_output_tokens`
+and `yield_time_ms`, `write_stdin`, `store`/`load` and `audio()` with a WAV
+`AudioContent`. `tests/test_listen.py` runs it with Windows PowerShell 5.1 and
+FFmpeg 6.0. Still unverified, and needing an approved run:
+
+- that Codex's sandbox lets the helper's PowerShell and FFmpeg commands run
+  without escalation, as the hand-written FFmpeg route did on 19 December;
+- that `audio()` accepts its 24 kHz mono 16-bit clips of up to 12 seconds
+  (about 0.77 MB of base64; the largest seen delivered was about 0.85 MB);
+- that `max_output_tokens: 400000` leaves the 800,000-character pieces whole.
+  A truncated piece is refused, not sent;
+- behaviour under PowerShell 7 if that becomes the default shell.
+
+Whether its clips change Astra's musical results is a separate question for
+the comparison in the workspace's `ASTRA_FRICTION_MAP.md`.
+
 ## Missing five-string choices in the Explorer menu (resolved)
 
 On 2026-10-14, Explorer displayed only **Punish open strings** under

@@ -66,7 +66,8 @@ def test_astra_works_on_files_and_its_score_becomes_the_next_version(project: Pa
         score = folder / "score.txt"
         score.write_text(score.read_text(encoding="utf-8").replace("2@A:4/1#n3", "2@A:4/1[SX]#n3"),
                          encoding="utf-8")
-        (folder / "work").mkdir()
+        (folder / "work" / "listen").mkdir(parents=True)
+        (folder / "work" / "listen" / "clip-left.wav").write_bytes(b"RIFF")  # A stopped listen().
         (folder / "work" / "cache.npy").write_bytes(b"0" * 10)
         (folder / "work" / "measure.py").write_text("print(1)", encoding="utf-8")
         (folder / "runner.json").write_text(json.dumps(
@@ -84,8 +85,10 @@ def test_astra_works_on_files_and_its_score_becomes_the_next_version(project: Pa
     assert result["uncertain"] == [{"time": 1.0, "note": "(0:01 to 0:02.5) Busy"},
                                    {"time": 3.0, "note": "Twice"}, {"time": 4.0, "note": "Twice"}]
     assert "I hear a muted note at 0:02." in messages
-    assert {"mix.flac", "bass.wav", "score.txt", "reference.txt", "beats.txt", "prompt.txt"} <= set(
-        seen["files"])
+    assert {"mix.flac", "bass.wav", "score.txt", "reference.txt", "beats.txt", "prompt.txt",
+            "listen.js"} <= set(seen["files"])
+    assert "await listen('bass', '1:32.5', 6" in seen["instructions"]
+    assert "sandbox_permissions" in seen["instructions"]
     assert seen["stem"] == b"the stem"
     assert "- bass.wav in this folder: the bass" in seen["prompt"]
     assert "> Mind the slaps" in seen["prompt"] and "made by MuScriptor" in seen["prompt"]
@@ -113,6 +116,7 @@ def test_astra_without_a_stem_hears_only_the_recording(project: Path) -> None:  
     def fake(folder: Path, instructions: str, progress: Any) -> dict[str, Any]:
         assert not (folder / "bass.wav").exists()
         assert "excerpts from mix.flac." in instructions
+        assert "listen('mix'" in instructions and "listen('bass'" not in instructions
         assert "bass.wav" not in (folder / "prompt.txt").read_text(encoding="utf-8")
         return {"summary": "Nothing to do"}
 
@@ -186,6 +190,33 @@ def test_a_failed_astra_pass_changes_nothing_and_cleans_up(project: Path) -> Non
         whole_song.overhaul(session, 1, agent="gemini")
 
 
+def test_media_copies_go_when_staging_fails(
+    project: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    (project.parent / "Stay.bass.stem.wav").write_bytes(b"the stem")
+    session = native(project)
+
+    def fail(folder: Path) -> None:
+        assert (folder / "mix.flac").is_file() and (folder / "bass.wav").is_file()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(astra, "stage_listener", fail)
+    with pytest.raises(OSError, match="disk full"):
+        whole_song.overhaul(session, 1, agent="astra", runner=lambda *args: {})
+    assert session.job()["state"] == "failed" and session.version_numbers() == [1]
+    assert not any((session.root / "jobs").rglob("*.flac"))
+    assert not any((session.root / "jobs").rglob("*.wav"))
+    assert (project.parent / "Stay.bass.stem.wav").read_bytes() == b"the stem"
+
+
+def test_the_staged_helper_is_the_packaged_one_and_plain_ascii(tmp_path: Path) -> None:
+    astra.stage_listener(tmp_path)
+    helper = (tmp_path / "listen.js").read_bytes()
+    assert helper == Path(astra.__file__).with_name("listen.js").read_bytes()
+    assert helper.isascii()  # Windows PowerShell reads a file without a BOM as ANSI.
+    assert b"mix.flac" in helper and b"bass.wav" in helper
+
+
 # The runner, with Codex replaced by a script that writes a session file
 
 FAKE_CODEX = r'''
@@ -244,6 +275,10 @@ def codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def test_the_runner_follows_the_session_and_returns_the_report(codex: Any) -> None:
     folder = codex("ok")
+    (folder / "work").mkdir()
+    (folder / "work" / "listen-log.jsonl").write_text("\n".join([
+        '{"status": "handed_to_audio", "clip_seconds": 6}', '{"status": "failed", "error": "x"}',
+        "not json"]), encoding="utf-8-sig")
     messages: list[str] = []
     report = astra.run_astra(folder, "Work only in this folder.", messages.append)
     assert report == {"summary": "Heard it", "task": "Work only in this fo"}
@@ -252,6 +287,9 @@ def test_the_runner_follows_the_session_and_returns_the_report(codex: Any) -> No
     assert details["runner"] == "Codex" and details["model"] == "gpt-6.3-astra"
     assert details["codex_session"] and details["usage"]["audio_clips"] == 1
     assert details["usage"]["audio_seconds"] == 0.5 and details["usage"]["charged_tokens"] == 150
+    # Requests are kept apart from the clips the session shows reached the model.
+    assert details["listen_helper"] == {"requests": 2, "handed_to_audio": 1, "silent": 0,
+                                        "failed": 1, "seconds_handed_to_audio": 6.0}
 
 
 @pytest.mark.parametrize(("mode", "error"), [
@@ -261,7 +299,7 @@ def test_the_runner_stops_or_refuses(codex: Any, mode: str, error: str) -> None:
     folder = codex(mode)
     with pytest.raises(RuntimeError, match=error):
         astra.run_astra(folder, "task", lambda message: None, timeout=30)
-    assert (folder / "runner.json").is_file()
+    assert "listen_helper" not in json.loads((folder / "runner.json").read_text(encoding="utf-8"))
 
 
 def test_the_runner_stops_when_cancelled(codex: Any) -> None:

@@ -12,7 +12,11 @@ message and every clip that reached the model:
 - a pass in which no audio reached the model publishes nothing.
 
 ``ASTRA_TASK`` is the task that was tested by hand before it was built in,
-including the listening budget that keeps a session from compacting.
+including the listening budget that keeps a session from compacting. Each job
+also gets ``listen.js``, an optional helper for the code tool that cuts, checks
+and labels excerpts with FFmpeg before handing them to ``audio()``. Its log in
+``work/listen-log.jsonl`` records what it was asked for and handed over; only
+the session file shows what actually reached the model.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ import threading
 import time
 import wave
 from datetime import date, timedelta
+from importlib import resources
 from pathlib import Path
 
 from bass_transcriber.review.jobs import Cancelled, Progress
@@ -53,9 +58,24 @@ printed as text is not hearing. First verify actual audio perception of short ex
 {media}. Report a timestamp and something you hear. If audio cannot reach you, stop with \
 MEDIA_BLOCKED and do not edit the score.
 
+listen.js is an optional, tested way to hear excerpts without Python. It cuts one with FFmpeg, \
+checks it, and hands it to audio() with a label: source, recording time, clip length, speed and \
+gain. The level stays as recorded unless you ask; a peak that would clip lowers the whole clip by \
+one fixed gain. In your code tool:
+
+{example}
+Options: speed 0.25-2 with pitch 'keep' (time-stretched) or 'tape' (pitch follows speed), and \
+gainDb. One call returns up to 30 seconds of sound, in parts of up to 12. You can still cut and \
+measure the files your own way.
+
+{python} is a uv launcher. In every earlier pass the sandbox refused it ("uv trampoline failed \
+to spawn Python child process"), and it then ran as a command with sandbox_permissions \
+"require_escalated" and a short justification, which the automatic reviewer decides. Do not \
+retry a refused command unchanged.
+
 Everything you hear stays in your context for the rest of the session. Keep your total listening \
-under about ten minutes of audio, or the session fails; spend it where it matters most. Clips much \
-longer than 20 seconds can be cut off by the command output limit.
+under about ten minutes of audio, or the session fails; spend it where it matters most. Command \
+output over about 1 MB is cut off, so clips of your own much longer than 20 seconds can break.
 
 Otherwise choose your own approach. Cover the entire song, state what you heard versus measured, \
 and flag uncertain passages. In report.json also record which model you are. Keep your helper \
@@ -87,11 +107,57 @@ context, so look where it matters.
 """
 
 
+LISTEN_EXAMPLE = """\
+  store('listen', (await tools.exec_command({cmd: 'Get-Content -Raw listen.js', login: false,
+                                             max_output_tokens: 40000})).output);
+  const listen = eval(load('listen'));  // repeat this line in each later exec call
+  await listen('mix', 92.5, 6);  // mix.flac from 1:32.5 for 6 seconds, normal speed
+"""
+LISTEN_STEM_EXAMPLE = "  await listen('bass', '1:32.5', 6, {speed: 0.5, pitch: 'keep'});\n"
+
+
 def task(python: str, stem: bool, cover: str | None = None) -> str:
     """The instructions for a pass; ``cover`` names a video copied into its folder."""
     media = "both mix.flac and bass.wav" if stem else "mix.flac"
-    text = ASTRA_TASK.format(python=python, media=media)
+    example = LISTEN_EXAMPLE + (LISTEN_STEM_EXAMPLE if stem else "")
+    text = ASTRA_TASK.format(python=python, media=media, example=example)
     return text + COVER_TASK.format(cover=cover) if cover else text
+
+
+def stage_listener(folder: Path) -> None:
+    """Put the listening helper in a pass's folder. It reads only mix.flac and bass.wav there."""
+    helper = resources.files("bass_transcriber.review").joinpath("listen.js")
+    (folder / "listen.js").write_bytes(helper.read_bytes())
+
+
+def listen_log(folder: Path) -> Document:
+    """Counts from the helper's log of what it was asked for and handed to ``audio()``.
+
+    Whether that audio reached the model is counted from the session (``audio_clips``).
+    """
+    try:
+        lines = (folder / "work" / "listen-log.jsonl").read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    counts = {"requests": 0, "handed_to_audio": 0, "silent": 0, "failed": 0}
+    seconds = 0.0
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        counts["requests"] += 1
+        status = str(entry.get("status"))
+        if status in counts:
+            counts[status] += 1
+        clip = entry.get("clip_seconds")
+        if status == "handed_to_audio" and isinstance(clip, int | float):
+            seconds += float(clip)
+    if not counts["requests"]:
+        return {}
+    return {**counts, "seconds_handed_to_audio": round(seconds, 1)}
 
 
 def astra_inputs(stem: bool, video: bool = False) -> list[Document]:
@@ -167,7 +233,10 @@ def run_astra(folder: Path, instructions: str, progress: Progress, *,
                 for message in watch.read():
                     progress(message)
             _trim(output)
-            write_json(folder / "runner.json", watch.details(started))
+            details = watch.details(started)
+            if listened := listen_log(folder):
+                details["listen_helper"] = listened
+            write_json(folder / "runner.json", details)
     if stopped == "cancelled":
         raise Cancelled
     if stopped == "compacted":

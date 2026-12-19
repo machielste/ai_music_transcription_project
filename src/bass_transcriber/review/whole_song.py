@@ -296,16 +296,19 @@ def _astra(session: NativeSession, score: NativeSongScore, base_version: int, re
     """A pass by Astra, which works on files in the job folder and can hear and see them."""
     stem = session.stem_audio() is not None
     with running_job(session, base_version, [], progress, mode="overhaul") as job:
-        if isinstance(video, str):
-            video = cover.download(video, job.folder, job.report, partial(_stopping, job))
-        job.report("Giving Astra the score, the recording" + (" and the video" if video else ""))
-        _write_folder(session, score, base_version, request, guidance, job.folder,
-                      copy_media=True, video=video)
-        instructions = astra.task(sys.executable, stem, cover_name(video) if video else None)
-        (job.folder / "task.txt").write_text(instructions, encoding="utf-8")
-        job.report("Asking Astra to go through the whole song")
-        run = runner or partial(astra.run_astra, cancelled=job.cancelled, timeout=TIMEOUT_SECONDS)
-        try:
+        try:  # The media copies go even when staging them fails or the pass is stopped.
+            if isinstance(video, str):
+                video = cover.download(video, job.folder, job.report, partial(_stopping, job))
+            job.report("Giving Astra the score, the recording"
+                       + (" and the video" if video else ""))
+            _write_folder(session, score, base_version, request, guidance, job.folder,
+                          copy_media=True, video=video)
+            astra.stage_listener(job.folder)
+            instructions = astra.task(sys.executable, stem, cover_name(video) if video else None)
+            (job.folder / "task.txt").write_text(instructions, encoding="utf-8")
+            job.report("Asking Astra to go through the whole song")
+            run = runner or partial(astra.run_astra, cancelled=job.cancelled,
+                                    timeout=TIMEOUT_SECONDS)
             answer = run(job.folder, instructions, job.report)
             job.check()
             lines = (job.folder / "score.txt").read_text(encoding="utf-8-sig").splitlines()

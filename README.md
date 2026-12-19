@@ -572,14 +572,15 @@ uv run python -m bass_transcriber.review overhaul run "Song.basstab" --version 1
   playlist, a live stream or a video over 30 minutes is refused. yt-dlp needs Deno or
   Node.js on the PATH for YouTube, and YouTube changes often: when downloads that used
   to work fail, update it with `uv lock --upgrade-package yt-dlp` and `uv sync`.
-  Use a reference copy you have permission to download. The task asks
+  Use a reference copy you have permission to download. The job folder also
+  gets `listen.js`, an optional listening helper (see below). The task asks
   Astra to stay under about ten minutes of audio. A session full of audio
   can start compacting without shrinking and use up the plan within minutes. The
   runner reads Codex's session file for progress and stops a running pass
   on detecting compaction. It refuses to publish if it saw no audio input.
   This check cannot establish which parts of each recording Astra heard.
-  After the runner exits, the engine removes the job's media copies and
-  audio caches. The scripts in `work/`, report and Codex session ID remain.
+  After the runner exits, or when staging fails, the engine removes the job's
+  media copies and audio caches. The scripts in `work/`, report and Codex session ID remain.
   A whole song typically takes 5–10 minutes.
 - **`claude`**: Claude Code with your normal Claude usage. Claude gets the notes and
   numbers measured from the stem or recording. No audio or video is sent, so it can
@@ -592,6 +593,43 @@ runs with `--approve-for-me` for automatic command review and ignores project
 AGENTS.md files. The score, instructions, selected excerpts of the recording
 and stem, and any cover stills Astra inspects go to OpenAI. A linked video is
 downloaded locally from its site.
+
+**Astra's listening helper.** A path, a file or base64 printed as text does not
+reach the model as sound; code mode's `audio()` must receive real WAV bytes.
+`review/listen.js`, copied into each Astra job, does this from the code tool
+without Python. The task shows how to load it:
+
+```js
+store('listen', (await tools.exec_command({cmd: 'Get-Content -Raw listen.js', login: false,
+                                           max_output_tokens: 40000})).output);
+const listen = eval(load('listen'));  // repeat in each later exec call
+await listen('mix', 92.5, 6);                                    // 1:32.5 for 6 s
+await listen('bass', '1:32.5', 6, {speed: 0.5, pitch: 'keep'});  // or pitch: 'tape'
+```
+
+It reads only `mix.flac` and `bass.wav` in the job folder. One PowerShell
+command cuts the excerpt with FFmpeg as 32-bit float and returns it as base64
+in pieces of up to 600,000 bytes, under Codex's output limit of about 1 MiB.
+The helper checks every exit status, marker and length, and the WAV format,
+sample count and values, before it calls `audio()`. Errors are thrown as text.
+FFmpeg's messages never go to `audio()`. Sound is mono 24 kHz 16-bit PCM WAV at
+the recorded level. If a peak would clip, the whole call is lowered by one
+fixed gain to -0.3 dBFS, which keeps its dynamics. There is no compression or
+normalization. `gainDb` is optional and gets the same protection. `speed` from 0.25
+to 2 uses `pitch: 'keep'` (FFmpeg `atempo`, the default) or `'tape'` (pitch follows
+speed). One call returns at most 30 seconds of sound, in parts of up to 12.
+Each part follows a text label with the source, recording time range,
+clip length, speed, pitch and gain. A silent excerpt (below -80 dBFS) is reported
+and not sent. Partial results at the end of the recording are labeled.
+Scratch clips go to `work/listen/` and are deleted after each call. The job's
+media clean-up removes any that remain. `work/listen-log.jsonl` logs each
+request without audio, and `runner.json` summarizes it as `listen_helper`. It
+counts what the helper passed to `audio()`. Only `usage.audio_clips`, read from
+the Codex session, confirms delivery to the model. The task also states that
+the sandbox refused the venv's uv Python launcher in every earlier pass.
+Such a command needs Codex's reviewed `require_escalated` path and must not
+be retried unchanged. `tests/test_listen.py` runs the helper with real FFmpeg
+and stand-ins for code mode. A live Codex run has not yet tested it.
 
 **Inspect or prepare inputs.** `overhaul inputs "Song.basstab"` lists agents,
 detected executables and inputs. It cannot verify sign-in. Omit the project
