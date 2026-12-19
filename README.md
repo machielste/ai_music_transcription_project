@@ -4,9 +4,27 @@ A local Python project for converting songs into synchronized bass tablature. It
 normal output is a self-contained `.basstab` project for the sibling Tab Player.
 GP5, MIDI and ToneLib Jam files remain available.
 
-The refined design and V1 scope are documented in [v1plan.md](v1plan.md).
+## Choose a workflow
 
-Observed limitations and deferred fixes are tracked in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+For a playable transcription with an AI pass, open **New transcription** in
+the sibling Tab Player. Choose the bass you will play, then check **Then**
+before starting. The player selects the first available option in order of
+Astra, Claude, then V1 only. The AI pass uses the selected provider's account.
+
+| Goal | Entry point after setup | Defaults and result |
+|---|---|---|
+| [New song with Astra](#a-new-song-from-a-recording) | `uv run python -m bass_transcriber.review transcribe "song.mp3" --output-root outputs --overhaul astra` | EADG, Combined. The recording becomes V1. A successful overhaul with changes adds V2. Omit `--overhaul` for V1 alone. |
+| [Local playable project](#tab-player-projects) | `uv run bass-transcriber generate "song.mp3"` | BEADG, Balanced. Writes a `.basstab` and diagnostics in a new run folder. |
+| [Raw notes for analysis](#raw-note-transcription) | `uv run bass-transcriber transcribe "song.wav"` | Small checkpoint, electric bass. Writes unquantized note JSON. |
+
+Already have a project? [AI Overhaul](#ai-overhaul-of-a-whole-song) can
+start from any native version. [Comment passes](#comment-passes-and-tonelib-sessions)
+use Claude to make corrections while you play. Both leave earlier versions intact.
+
+See [setup](#development-setup), [model access](#muscriptor-access),
+[the native format](docs/basstab-format.md) and [known issues](KNOWN_ISSUES.md).
+The [V1 plan](v1plan.md) and [rollout notes](docs/native-basstab-handoff.md)
+are historical.
 
 ## Disclosure
 
@@ -37,25 +55,27 @@ MuScriptor checkpoints are gated on Hugging Face. Before fetching one:
 2. Authenticate locally with `uvx hf auth login`.
 3. Check the local environment with `uv run bass-transcriber doctor`.
 
-We begin with the small checkpoint to validate the integration. The medium and large
-checkpoints can be evaluated after the smoke test succeeds.
+For New transcription or `generate` with fresh inference, fetch the large
+checkpoint. These workflows also need FFmpeg on PATH, CUDA and the
+[separator weights](#bass-stem-separation).
 
 ```powershell
-uv run bass-transcriber model fetch small
+uv run bass-transcriber model fetch large
 ```
 
-## First transcription
+## Raw note transcription
 
-Run the small checkpoint with hard electric-bass conditioning and write raw,
-unquantized notes to a JSON sidecar:
+For this example, fetch the small checkpoint with
+`uv run bass-transcriber model fetch small`. The command below uses hard
+electric-bass conditioning and writes unquantized notes to a JSON sidecar.
 
 ```powershell
 uv run bass-transcriber transcribe path\to\audio.wav
 ```
 
 The default output is `path\to\audio.notes.json`. Use `--instrument acoustic_bass`
-for an acoustic-bass source. At this stage JSON is intentionally a diagnostic
-artifact; rhythm inference, fingering, and GP5 export come later.
+for an acoustic-bass source. The JSON preserves raw timing for later rhythm,
+fingering and export steps.
 
 For a full mix, let MuScriptor classify instruments and retain only events it
 labels as electric or acoustic bass:
@@ -118,7 +138,7 @@ approximated with hidden, error-diffused tempo changes—for example, alternatin
 uv run bass-transcriber --version
 ```
 
-## Desktop interface
+## Project generation and desktop interface
 
 ### ToneLib Jam project export
 
@@ -130,8 +150,7 @@ draft. Open the `.song` directly in ToneLib: its backing audio is
 already embedded, with MIDI bass muted and backing audio enabled.
 
 If double-clicking another project leaves ToneLib showing the previous song,
-switch using **File → Open → Browse** inside ToneLib. This worked in the installed
-app when opening through Windows did not; see `KNOWN_ISSUES.md` for the findings.
+switch using **File → Open → Browse** inside ToneLib.
 
 A small bundled template supplies the ToneLib 3.1-format project settings and
 contains no song notes or audio. An optional `--template` can use another saved
@@ -194,8 +213,8 @@ Notes are stored in seconds and keep the timing of each detected beat. GP5 and
 ToneLib store one whole-number tempo per bar, so the same note can differ by a
 few hundredths of a second between the two. The format is described in
 [`docs/basstab-format.md`](docs/basstab-format.md). It can hold ghost notes, slap,
-pop, slides and other techniques, but transcriptions do not contain any yet; add
-them by reviewing the song.
+pop, slides and other techniques, but the initial MuScriptor draft contains none.
+An overhaul or comment pass can add them.
 
 **Other formats hold less.** GP5, MIDI and ToneLib files are written from a run's
 draft or notes. They do not include techniques, slides or anything changed in a
@@ -309,7 +328,7 @@ the unfiltered MuScriptor event stream, per-chunk summaries, warnings, stage
 timings, settings, environment details, filtering decisions, rhythm output, and
 export counts. Temporary WAV and rhythm artifacts are removed after a successful
 or failed run. Enable **Also copy the original music file to the output folder**
-when you want the source audio placed beside the GP5.
+to keep the original file beside the draft.
 
 To change postprocessing later, select the original music file and destination,
 then optionally select an existing `.notes.json` file under **Raw model output**.
@@ -369,8 +388,9 @@ Enable **Merge false sustained-note retriggers using spectral attack detection**
 to inspect contiguous same-pitch sustained notes in a pitch-conditioned
 spectrogram. Both fragments must be at least 0.5 seconds long. A boundary with a
 fresh bass attack is preserved; a boundary without one is merged into a sustained
-note. The option is off by default and its decisions are retained in the debug log
-under `postprocessing`.
+note. The desktop checkbox starts on. New transcription, `generate` with a
+fresh recording and Explorer jobs also enable cleanup. The debug log records
+its decisions under `postprocessing`.
 
 The **Fingering style** selector applies a monophonic-first optimizer after
 rhythm quantization. **Balanced** tracks the fretting-hand position separately
@@ -387,8 +407,9 @@ It can retain a complete low-position shape when entering a higher position is
 harder. Shape recognition currently covers consecutive ascending or descending
 triples, with no more than one beat of rest between notes; repeated notes and
 fills inside a shape are not yet recognized. It is available in the desktop
-selector, Explorer menus, and the fingering comparison. Balanced remains the
-default while Combined is evaluated on more songs.
+selector, Explorer menus, and the fingering comparison. The desktop window
+and `generate` default to Balanced. The player's New transcription defaults
+to Combined.
 
 For CLI exports, select `--fingering-profile combined`. For example:
 
@@ -409,8 +430,9 @@ the strategies in the browser, return to the desktop window, select the desired
 style from **Selected fingering style**, and choose **Apply selected fingering**.
 This regenerates the editable fingering draft from the retained notes and rhythm
 grid without running MuScriptor or rhythm detection again. It overwrites manual
-draft edits after confirmation. Choose **Validate and convert to GP5** when the
-draft is ready.
+draft edits after confirmation. Choose **Validate and create Tab Player project** when
+the draft is ready. Tick **Also create GP5 and ToneLib files from the draft**
+if you need those formats too.
 
 The **Use 5-string bass** toggle is off by default. It selects BEADG when enabled
 and four-string EADG when disabled. In four-string mode, the optimizer cannot
@@ -498,8 +520,9 @@ end-to-end pipeline.
 
 ## Review and AI revision
 
-Both `.basstab` projects and generated ToneLib `.song` projects can be reviewed,
-with the same commands. For a `.basstab`:
+Native `.basstab` projects support whole-song overhauls and comment passes.
+Older generated ToneLib `.song` sessions support comment passes directly.
+The player can make a native copy for editing.
 
 - The project is version 1 and is never changed. `<song>.basstab.review` beside it
   holds comments and one small JSON file per revision with every note. There is
@@ -518,15 +541,17 @@ with the same commands. For a `.basstab`:
   full recording, with nothing detected or re-fingered. Authored placements are kept
   when nearby notes change. `migrate` converts a reviewed ToneLib song with all its
   versions, comments and pins, checks the result against the original, and leaves
-  the old files as they are. The player runs both when a song is first edited.
+  the old files as they are. The player chooses the appropriate route when
+  making a personal copy.
 - `cancel` stops a running pass. Nothing is saved until a pass has finished and its
   result is valid.
 
 ### AI Overhaul of a whole song
 
-An overhaul needs no comments. The agent sees the complete score as text, one bar
-per line, rewrites whatever it wants, and reports what it changed and where it is
-unsure. It starts from any version of a `.basstab` and adds a new one.
+An overhaul needs no comments. The agent sees the complete score, revises it
+and reports changes and uncertainties. It starts from any version of a
+`.basstab`. A valid changed score creates a new version. No changes, failure
+or cancellation leave the previous versions available.
 
 ```powershell
 uv run python -m bass_transcriber.review overhaul run "Song.basstab" --version 1 --request "Check the solo"
@@ -536,7 +561,8 @@ uv run python -m bass_transcriber.review overhaul run "Song.basstab" --version 1
 
 - **`astra`** (the default): GPT-6.3 Astra through the Codex CLI, with your ChatGPT
   plan's usage. It works on files in the pass's job folder: the score, a copy of the
-  recording and of the stem, and the overhaul prompt. With Codex code mode it hears
+  recording, a copy of the stem when available, and the overhaul prompt.
+  With Codex code mode it hears
   the excerpts it cuts itself and measures the rest with its own scripts. With
   `--video "cover.mp4"` it also gets a copy of a cover video, as `cover.mp4`, and looks
   at stills it extracts from it; that helps with fingering in tricky passages when the
@@ -546,14 +572,15 @@ uv run python -m bass_transcriber.review overhaul run "Song.basstab" --version 1
   playlist, a live stream or a video over 30 minutes is refused. yt-dlp needs Deno or
   Node.js on the PATH for YouTube, and YouTube changes often: when downloads that used
   to work fail, update it with `uv lock --upgrade-package yt-dlp` and `uv sync`.
-  Downloading may be against a site's terms; it is meant for your own reference copy. Its task
-  keeps it under about ten minutes of audio, because a Codex session full of audio
+  Use a reference copy you have permission to download. The task asks
+  Astra to stay under about ten minutes of audio. A session full of audio
   can start compacting without shrinking and use up the plan within minutes. The
-  runner reads Codex's session file as it grows: Astra's notes become the progress,
-  the first compaction stops the pass, and a pass in which no audio reached the
-  model publishes nothing. Afterwards the copies of the recording, stem and video and
-  Astra's audio caches are deleted; its scripts in `work/`, its report and the
-  Codex session id stay. A whole song takes about 5–10 minutes.
+  runner reads Codex's session file for progress and stops a running pass
+  on detecting compaction. It refuses to publish if it saw no audio input.
+  This check cannot establish which parts of each recording Astra heard.
+  After the runner exits, the engine removes the job's media copies and
+  audio caches. The scripts in `work/`, report and Codex session ID remain.
+  A whole song typically takes 5–10 minutes.
 - **`claude`**: Claude Code with your normal Claude usage. Claude gets the notes and
   numbers measured from the stem or recording. No audio or video is sent, so it can
   neither hear nor watch, and `--video` is refused.
@@ -561,19 +588,35 @@ uv run python -m bass_transcriber.review overhaul run "Song.basstab" --version 1
 Astra needs the Codex CLI on PATH and signed in. `BASS_REVIEW_CODEX` points to a
 specific `codex` executable, `BASS_REVIEW_ASTRA_MODEL` and `BASS_REVIEW_ASTRA_EFFORT`
 change the model (`gpt-6.3-astra`) and the reasoning effort (Codex's default). Codex
-runs with `--approve-for-me`, so its automatic reviewer approves Astra's commands,
-and with AGENTS.md files ignored. Excerpts of the recording and stem, and stills from
-a cover video, are sent to OpenAI during a pass. A linked video is downloaded from
-its site on this computer; only the stills Astra looks at are sent.
+runs with `--approve-for-me` for automatic command review and ignores project
+AGENTS.md files. The score, instructions, selected excerpts of the recording
+and stem, and any cover stills Astra inspects go to OpenAI. A linked video is
+downloaded locally from its site.
 
-For an agent in another app, `overhaul prepare` (the same options; a video file stays
-where it is, and a link is passed on as a link) writes a folder with a prompt, the recording, `score.txt` and
-`beats.txt`, the time of every beat; nothing is sent anywhere. Give the agent the folder and the media, let it edit
-`score.txt`, and run `overhaul publish "<folder>"`. `overhaul inputs "Song.basstab"`
-lists the agents, whether each can run, and what each would be given.
+**Inspect or prepare inputs.** `overhaul inputs "Song.basstab"` lists agents,
+detected executables and inputs. It cannot verify sign-in. Omit the project
+to see the options for a new transcription.
 
-Uncertain places may be given as a time (`"2:42.5"`), a range (`"2:30-2:31.5"`, kept
-by its start with the range in front of the note) or a list of either.
+For an agent in another app, use `overhaul prepare "Song.basstab" --version 1`
+with an optional `--request` and `--video`. It writes a local folder with
+`prompt.txt`, `mix.flac`, an editable `score.txt` and an untouched
+`reference.txt`. The prompt points to an available stem or local video in its
+original location. A video link stays a link. Give the agent access to the
+folder and media. After it edits the score and writes `report.json`, run
+`overhaul publish "<folder>"`.
+
+Both Astra and prepared folders include `beats.txt` when the score has at
+least two beats. Each row gives the beat starts in seconds, then `|` and
+the end time. Match rows by label. A run of empty bars can share a line in
+`score.txt` and still have a row per bar in `beats.txt`. Without bar lines
+the rows group four beats. Without a usable beat grid the score uses seconds.
+The table describes the existing grid. Editing it has no effect.
+
+In `report.json`, an uncertainty's `time` can be seconds, a clock time such
+as `"2:42.5"` or a range such as `"2:30-2:31.5"`. A range links to its start
+and keeps the span in the displayed note. To name several places in one
+string, separate them with commas, semicolons or `and`. Use a separate
+entry per place instead of a JSON array in `time`.
 
 ### A new song from a recording
 
@@ -581,40 +624,53 @@ by its start with the range in front of the note) or a list of either.
 uv run python -m bass_transcriber.review transcribe "song.mp3" --output-root outputs --strings 4 --fingering-profile combined --overhaul astra --request "The intro is slapped."
 ```
 
-This is what the player's **New transcription** runs. It transcribes the recording
-into a new run folder, exactly as `generate` does, which makes version 1: MuScriptor's
-notes, fingered with the chosen style. `--tuning DADG` instead of `--strings` makes a
-four-string drop D song (`EADG` and `BEADG` are the standard choices). Notes down to
-the low D are kept, the fingering treats drop D's octave (two strings up at the same
-fret) and root-fifth-octave on one fret as compact shapes, and the run folder is
-named like `song.4-string-DADG.combined`. The AI passes call the two D strings D1 and
-D2. Drop D is offered only here and in the player, not in `generate`, the desktop
-window or the Explorer menu. With `--overhaul astra` or `claude` that agent
-then goes over the whole song and makes version 2, following the standing overhaul
-instructions, the optional `--request` and, for Astra, an optional `--video`, as an AI
-Overhaul would. A request that is too long, a missing video, a video for Claude, or
-either without `--overhaul`, is refused before transcribing starts; so is a link that
-yt-dlp cannot download, which it checks without downloading. Progress lines come first, and
-`{"event": "project", "path": ...}` as soon as the project exists. If the pass fails
-or is cancelled, version 1 stays and the answer gives `overhaul_error`.
+This is the engine behind the player's **New transcription**. It separates
+the bass, transcribes the stem with MuScriptor Large, detects beats from the
+mix, merges likely false retriggers and assigns strings and frets. The new
+run folder contains the V1 project, stem, raw notes, draft and debug log.
 
-Text that still reads the same keeps its exact times, and bars that are not
-returned stay as they are. Notes the player asked for are put back if a pass changes
-them. An unreadable line leaves its bar unchanged and is listed, also in a complete
-score; if more than a tenth of the lines are unreadable, or a complete score (from
-Astra or a prepared folder) has no line at all for a bar with notes, nothing is saved.
-The answer stays in the session's `jobs` folder either way. Standing instructions
-are separate from those for comments: `guidance --mode overhaul show|set|reset`.
+Choose the target tuning before starting. The draft excludes pitches outside
+its range and an overhaul cannot retune it. For four-string drop D, replace
+`--strings 4` with `--tuning DADG`. Standard choices are EADG and BEADG.
+Drop D keeps notes down to D1 and supports compact octave and root-fifth-octave
+shapes at one fret. The AI sees the two D strings as D1 and D2. A run folder
+looks like `song.4-string-DADG.combined`. Only this command and the player's
+New transcription offer drop D.
+
+`--overhaul astra` or `--overhaul claude` requests the whole-song pass.
+`--request` applies only to this pass. A cover requires Astra. The engine
+checks the request (up to 4,000 characters), local video path or linked
+video metadata before transcription. The actual download runs after V1
+exists and can still fail.
+
+The review CLI emits one JSON object per line. `transcribe`, `overhaul run`
+and `revise` can emit progress before the final response. `transcribe` also
+emits `{"event": "project", "path": "..."}` when V1 is ready. The final
+transcription response includes V1 warnings and the optional overhaul result.
+On a failed or cancelled overhaul it reports `overhaul_error` and keeps V1.
+
+### How an overhaul becomes a version
+
+Unchanged note text keeps its exact times. Claude returns changed bars.
+Astra and prepared folders return the complete score. Every previously
+populated bar must be named in a complete score. Use `-` to empty a bar.
+An unreadable line normally retains the old bar and appears in
+`rejected_lines`. One unreadable line is tolerated. With two or more, the
+reader rejects the rewrite if over 10% of submitted lines are unreadable. It also
+restores pinned notes, resolves same-string conflicts and can shorten a
+sustain at the next attack. See [known exceptions](KNOWN_ISSUES.md).
+
+Overhaul instructions are separate from comment instructions. Use
+`guidance --mode overhaul show|set|reset` with the review CLI.
 The default prioritizes a faithful performance and favors playable positions when
 fingering is uncertain. For automatic transcriptions the song prompt explains how
 MuScriptor's notes became the draft. When a stem is available, it also explains
 how separation errors can affect both the stem and the draft. Imported charts
-skip this background. Claude returns changed bars. Astra and agents working in
-a prepared folder edit the complete score in place.
+skip this background.
 
-**Astra feedback for developers**
+### Astra feedback for developers
 
-Astra can leave a short `feedback` note in `<song>.review/jobs/<job>/report.json`
+Astra can leave a short `feedback` note in `Song.basstab.review/jobs/<job>/report.json`
 when a limitation affected its work. To list these notes with their source paths,
 give the following command a song library or a single `.review` folder.
 
@@ -625,26 +681,28 @@ uv run python -m bass_transcriber.review.feedback "D:\Music"
 The command only reads local reports. Feedback stays out of the player's musical
 review and future prompts. A run that stops before writing a report leaves no note.
 
-The rest of this section describes ToneLib sessions. Comments, standing
-instructions, own fixes and passes work the same way for both.
+### Comment passes and ToneLib sessions
 
-Generated songs can be refined by listening to them in the sibling **Tab Player**
-project. Pause anywhere, say what is wrong, and let an AI pass turn the comments
-into transcription and fingering edits. Each pass writes a new playable version.
-Listen again and repeat until the song is right. The Tab Player README describes
-the player side. This project holds the review engine in
-`src/bass_transcriber/review/`, which the player runs as a subprocess:
+To correct an AI result, pause in the Tab Player, add a comment and choose
+**Revise with AI**. This uses Claude even if Astra made the previous version.
+The player calls the review CLI in `src/bass_transcriber/review/`. This
+example adds a comment to V2 of a native project and runs a revision.
 
 ```powershell
-uv run python -m bass_transcriber.review status "outputs\run\Song.bass.song"
-uv run python -m bass_transcriber.review comment add "outputs\run\Song.bass.song" `
-  --version 1 --time 83.2 --text "the fill before the chorus should be an octave lower"
-uv run python -m bass_transcriber.review revise "outputs\run\Song.bass.song" --version 1
+uv run python -m bass_transcriber.review status "outputs\run\Song.basstab"
+uv run python -m bass_transcriber.review comment add "outputs\run\Song.basstab" `
+  --version 2 --time 83.2 --text "the fill before the chorus should be an octave lower"
+uv run python -m bass_transcriber.review revise "outputs\run\Song.basstab" --version 2
 ```
 
-Every command prints one JSON object. `revise` first prints progress lines.
+For these commands, `revise` prints progress events before its final JSON result.
 `apply --version N --edits edits.json` applies an edit list without AI, which is
 useful for scripted corrections and tests.
+
+**Legacy ToneLib sessions.** The same commands accept a generated `.song`
+path and an existing version number. The file layout and slot-based timing
+below apply to these older sessions. Native versions use seconds and the
+[snapshot layout](docs/basstab-format.md#review-versions).
 
 **Supported songs.** Any ToneLib project generated by this application works,
 from both **ToneLib Only** and **Debug** runs: a single 4/4 bass track on the
@@ -750,7 +808,10 @@ are never uploaded; only the numbers derived from them are. In the player,
 spoken comments go through the browser's speech recognition service. In Chrome
 and Edge that service runs online.
 
-### Whole-song overhaul trial
+### Legacy ToneLib whole-song trial
+
+This older `bass_transcriber.review.overhaul` module reads generated `.song`
+projects. For the player's native workflow use [AI Overhaul](#ai-overhaul-of-a-whole-song).
 
 For a hands-on experiment with an agent in a separate chat, prepare a local
 folder from the original generated project. Both flags are optional.

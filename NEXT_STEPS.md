@@ -1,29 +1,36 @@
-# Next things to look at
+# Improvement ideas and earlier review experiments
 
-Ideas for later work.
+See [known issues](KNOWN_ISSUES.md) for reproducible failures and the
+[README](README.md) for current behavior. The ideas below are proposals.
 
-## Review mode
+## First playable AI version
+
+1. Cover bar-boundary snapping and cross-bar moves with small synthetic
+   examples. Replay existing complete scores to detect unrelated changes.
+2. Keep draft warnings, rejected locations and material sustain trims visible
+   through the player. Exercise the bridge with a fake Astra runner, including
+   cancellation after V1 and reopening the latest version.
+3. Compare grid candidates against checked passages with short beats, real odd
+   bars, pickups and tempo changes. First hold absolute note times fixed.
+   Then measure how quantization changes with each grid using saved raw notes.
+
+Judge the first AI version separately from later comment passes. A version
+with no comments may still be unjudged. Preserve the selected tuning when
+assessing octave adaptations. Get the bassist's approval before any real run.
+
+## Optional comment revisions
 
 Review mode covers the comment, revise and listen loop in the Tab Player, with the
 engine in `src/bass_transcriber/review/`. The README section "Review and AI
 revision" describes how it works today.
 
-### Done: Claude fixes more than the literal comment
-
-Implemented in one pass. Edits are marked `requested` or `own`. Own fixes are
-green in the player and listed under "Fixed on my own". They are not pinned, and
-they can never change a note the player pinned. A global standing instruction,
-editable in the Review panel, sets how freely Claude works.
-
-Still open:
-
-- **Per-song instructions**, added to the global text, for example "leave the
-  slap section alone" for one song only. Store them in the song's review folder
-  and record them in each version.
+- **Persistent per-song instructions for comment passes.** The current
+  `--request` steers one overhaul. A future option could retain a preference
+  such as "leave the slap section alone" across later comment passes.
 - **Watch quality.** If requested changes get sloppier because a pass also
   cleans up the whole song, split it into "requests first, then cleanup" passes.
 
-### Tool friction found in the first real passes
+### Earlier Claude comment passes
 
 Five passes on three songs (December 2026) showed these problems in their
 transcripts; all are fixed:
@@ -56,7 +63,7 @@ Still open: a deletion re-fingers its neighbours too, although removing a stray
 note seldom calls for new fingering. A replay of past jobs with a debrief
 question at the end would show what friction remains.
 
-### Spectrogram images as a tool
+### Untried idea for Claude comment passes
 
 Claude accepts images as input, so it could look at the audio rather than only
 read numbers.

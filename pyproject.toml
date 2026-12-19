@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bass-transcriber"
 version = "0.1.0"
-description = "Transcribe songs into synchronized bass tablature for ToneLib Jam"
+description = "Transcribe recordings into synchronized bass tablature for Tab Player with optional AI review and legacy exports"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [

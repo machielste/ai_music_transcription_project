@@ -3,8 +3,8 @@
 A `.basstab` file is one bass arrangement together with the recording it belongs
 to. The Tab Player plays it without the transcriber, a model or a network
 connection. The recording is the clock: every time in the file is in seconds
-from the start of the embedded audio. There is no tempo, meter or slot number,
-so nothing can disagree with the recording.
+from the start of the embedded audio. There is no tempo, meter or slot number.
+The beat map is a separate set of markers on that same clock.
 
 The transcriber writes the format (`export/basstab.py`, `native_score.py`) and
 the player has its own reader (`tabplayer/basstab.py`).
@@ -19,8 +19,12 @@ An ordinary ZIP with UTF-8 JSON:
 ```text
 manifest.json         names, tuning, duration and where the other entries are
 score.json            beats and notes
-audio/original.flac   the recording, byte for byte, stored without compression
+audio/original.flac   the recording as FLAC, with no additional ZIP compression
 ```
+
+The generation pipeline embeds a valid, readable source FLAC byte for byte.
+FFmpeg converts other inputs and rewrites a FLAC that fails the initial
+recording check when possible. The audio digest covers the embedded FLAC.
 
 Readers look entries up by exact name and ignore all others. They never extract
 the archive as a whole. A file is refused when a required entry is missing or
@@ -65,8 +69,10 @@ that was corrected, and `timing`, explained below. It holds no file paths.
 ```
 
 **Beats** increase strictly in time and `bar` marks downbeats. The list may be
-empty, unevenly spaced, or shorter than the song. It draws the beat lines and
-sets the highway's speed. It never moves a note.
+empty, unevenly spaced, or shorter than the song. The player uses it to draw
+beat lines and choose one highway speed at chart load. Review uses it to
+translate between musical positions and seconds. Existing notes keep their
+stored times.
 
 **Notes**
 
@@ -83,7 +89,9 @@ sets the highway's speed. It never moves a note.
   `pinch_harmonic`, `palm_mute` and `bend`. A bend is only a marker.
 - `slide_to` and `slide_unpitched_to` are target frets, reached at `end`. Zero is
   a valid target. If an imported note has both, `slide_to` sets the path.
-- Absent, `null` and empty optional fields all mean the same: nothing.
+- For no techniques, omit `techniques` or use `[]`. Both readers reject
+  `"techniques": null`. A missing slide target or a `null` target means no
+  slide of that kind. A present target must be an integer fret.
 
 The writer orders notes by time, string, fret and id. Readers accept any order.
 
@@ -113,6 +121,18 @@ onset correction, so exporting does not apply it again.
 - **`constant-tempo`**: there are no usable 4/4 downbeats. Notes keep the draft's
   single average tempo with slot 0 at 0:00. `beats` holds the detected beats, and
   only detected downbeats are marked. No bars are made up.
+
+## Review versions
+
+The original archive is version 1. Its companion folder
+`Song.basstab.review/` contains `session.json` and one full note snapshot
+per later version (`v2.json`, `v3.json`, …). Each snapshot identifies its
+parent. The player reads the snapshot's notes over the project's recording,
+tuning and beats. The review engine also tracks placement and pin flags.
+
+Keep the folder and project together to preserve the history. To share one
+version independently, export it as a new `.basstab`. A job's `score.txt`
+and optional `beats.txt` are working files outside the archive.
 
 ## Writing safely
 

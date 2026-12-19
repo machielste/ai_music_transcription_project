@@ -43,8 +43,12 @@ Flying, Daylight Of Alamoana, Every Little Thing) have only four-beat bars.
 **What it affects.** Note times are seconds, and the grid never moves them. The
 grid sets the bar and beat lines that the player draws, and the bar and beat
 numbers in every review and AI pass: `score.txt`, `beats.txt` and positions such as
-`b12:2.5`. Whether the short beats also make the player's highway speed jump has not
-been checked.
+`b12:2.5`. The player's `static/timeline.js` computes one travel speed from
+the median of beat intervals between 0.125 and 2 seconds. `static/highway.js`
+applies that speed at chart load. An irregular grid can change the spacing
+of the lines and the song-wide speed, but cannot cause local speed jumps.
+The beat table supplied to Astra and prepared folders exposes the current
+grid, including irregular beats.
 
 **Avoid these shortcuts:**
 
@@ -58,6 +62,36 @@ been checked.
 the recording. That means dropping spurious beats and joining half bars whatever the
 meter, while keeping genuinely odd bars. It is not designed yet. Measure a fix
 against the table above.
+
+## A valid attack can snap into the next bar during an overhaul
+
+**Status: open. Reproduced by replaying a saved answer on 2026-12-19.**
+
+In Premonition of Summer, bar 253 starts at 539.840 s, beat 2 at 540.420 s
+and bar 254 at 541.000 s. The submitted position `b253:2.996` means
+540.997680 s. The 5 ms tolerance in `review/native.py` snaps the start to
+541.000 s. The bar check in `review/rewrite.py` then rejects the entire
+four-note line as outside its own bar.
+
+An in-memory test kept the unsnapped onset when it was inside the named bar
+and only the snap crossed the boundary. That recovered this line and left the
+other 15 published scores identical. This exception is not implemented.
+Test genuinely out-of-bar positions separately from near-boundary onsets.
+
+## Rejected lines and automatic changes in whole-song results
+
+**Status: open. Reproduced with synthetic scores on 2026-12-19.**
+
+An unreadable bar normally keeps its old notes. If a valid line in another
+bar reuses one of their IDs, `read_rewrite` removes the original occurrence.
+Also, two simultaneous attacks on one string can leave only one note and
+put a collision message in `rejected_lines`. The player describes every
+entry there as an unchanged bar. The engine tracks trimmed sustains during
+validation but omits the trim reasons from the published report.
+
+Separately, `review transcribe` returns the draft's `warnings` in the final
+JSON. The player's `tabplayer/review.py` drops them in `_outcome`. Check the
+run's `*.bass.debug.json` for pitches excluded by tuning and pruned chords.
 
 ## Missing five-string choices in the Explorer menu (resolved)
 

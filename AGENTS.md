@@ -6,8 +6,31 @@ This project converts recordings into synchronized four- or five-string bass
 tablature: self-contained `.basstab` projects for the Tab Player, and optionally
 GP5, MIDI and ToneLib Jam projects. Read `README.md` for current
 behavior and `KNOWN_ISSUES.md` for observed limitations and deferred fixes.
-`v1plan.md` is historical design context; check the current implementation before
-treating its scope as a requirement.
+`v1plan.md` and `docs/native-basstab-handoff.md` are historical records.
+Use `NEXT_STEPS.md` for possible improvements.
+
+## New transcription and review
+
+- The player's **New transcription** calls `python -m bass_transcriber.review
+  transcribe`. Start in `src/bass_transcriber/review/__main__.py` and follow
+  `process_song` in `pipeline.py`. The top-level `bass-transcriber transcribe`
+  command writes raw note JSON. `generate` creates a native project without an
+  AI overhaul.
+- The project is immutable V1. `review/native_session.py` stores later notes in
+  `Song.basstab.review/vN.json` over the same recording, beats and tuning.
+  `review/native.py` renders the score and optional beat table.
+  `review/rewrite.py` reads whole-song answers and preserves unchanged times.
+- `review/whole_song.py` prepares and publishes whole-song passes. The player
+  and `overhaul run` prefer Astra (`review/astra.py`). Pass the agent explicitly
+  in Python, where `overhaul()` defaults to Claude. The review CLI's
+  `transcribe` runs V1 alone unless given `--overhaul`.
+- `review/agent.py` runs Claude for comments and the Claude overhaul option.
+  `review/guidance.py` keeps comment and overhaul guidance separate.
+  `review/overhaul.py` is an earlier ToneLib trial.
+- Never start a real Astra pass without the bassist's approval. A run spends
+  Codex usage. Use saved scores and mocked runners for verification.
+
+## Other entry points
 
 - `src/bass_transcriber/pipeline.py`: processing stages and artifact generation.
 - `src/bass_transcriber/gui.py`: desktop interface.
@@ -18,10 +41,6 @@ treating its scope as a requirement.
 - `src/bass_transcriber/export/`: GP5, MIDI, ToneLib and `.basstab` export.
 - `src/bass_transcriber/native_score.py`: the `.basstab` score, described in
   `docs/basstab-format.md`.
-- `src/bass_transcriber/review/`: comment-driven review sessions and AI revision
-  passes, run by the sibling Tab Player (`python -m bass_transcriber.review`).
-- `docs/native-basstab-handoff.md`: state of the `.basstab` work, and how to connect
-  an agent that can hear and watch to the whole-song pass.
 - `tests/`: automated checks.
 
 ## Windows Explorer registration: important isolation trap
@@ -86,7 +105,7 @@ substitute for checking the registration context.
   player only. Fingering shapes are defined by strings, not frets, so standard
   tunings and drop D share them; keep standard-tuning placements unchanged.
 - Balanced, Punish open strings (`avoid_open`), and Combined are supported for
-  both tunings. Combined retains the five-string penalty for B-string positions
+  EADG, DADG and BEADG. Combined retains the five-string penalty for B-string positions
   at fret 5 and above. It is a soft penalty, not a ban on necessary placements.
 - In native scores a string is the player's lane, 0 for the lowest string, and times
   are seconds on the recording. Convert Guitar Pro numbering once, at the boundary.
@@ -116,12 +135,15 @@ Run checks appropriate to the change. Fingering and Explorer changes should cove
 `tests/test_fingering.py` and `tests/test_context_menu.py`; ToneLib export changes
 should cover `tests/test_tonelib.py`. Changes to the `.basstab` format need
 `docs/basstab-format.md`, the Tab Player's reader and both copies of
-`tests/fixtures/basstab_contract.json`. Review engine changes should cover
-`tests/test_review.py`; mock the Claude and Astra runners rather than calling
-`claude` or `codex` in tests. A real Codex run spends the user's ChatGPT plan;
+`tests/fixtures/basstab_contract.json`. For native review and first-pass changes,
+cover `tests/test_native_review.py`, `tests/test_whole_song.py`,
+`tests/test_astra.py` and `tests/test_pipeline.py` as applicable. Shared and
+ToneLib review behavior also has coverage in `tests/test_review.py`.
+Mock the Claude and Astra runners in tests.
 `tests/conftest.py` points `BASS_REVIEW_CODEX` at a missing file so none can start.
 Cover video links are downloaded with yt-dlp (`review/cover.py`); tests replace the
-`yt_dlp` module, as `tests/test_cover.py` does, so that no test reaches the network. Prefer existing fixtures and mocked model inference for routine
+`yt_dlp` module, as `tests/test_cover.py` does, so that no test reaches the network.
+Prefer existing fixtures and mocked model inference for routine
 verification. Run expensive transcription only when needed to establish behavior
 that those checks cannot cover.
 

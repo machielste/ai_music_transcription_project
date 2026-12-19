@@ -1,5 +1,9 @@
 # Refined V1 Plan: Song to Synchronized ToneLib Bass Tab
 
+> **Historical design.** This predates native projects and AI review. Here
+> “V1” names a development milestone. In the [current workflow](README.md)
+> V1 is the original playable project for one song.
+
 ## Summary
 
 Build a Windows-first, local Python 3.12 project for personal/noncommercial use:
