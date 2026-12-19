@@ -180,6 +180,7 @@ def test_an_overhaul_branches_reports_and_leaves_comments_open(
                   if "> Check the riff" in (text := file.read_text(encoding="utf-8")))
     assert "> Improve this whole bass transcription" in prompt
     assert bar(base, 2) in prompt and "cannot hear" in prompt
+    assert "Return each changed bar" in prompt and "Edit score.txt" not in prompt
     assert DEFAULT_OVERHAUL_GUIDANCE.split(".")[0] in prompt
 
 
@@ -228,7 +229,9 @@ def test_the_prompt_says_whether_version_1_was_transcribed_or_imported(
     transcribed = "\n".join(_opening(session, score, 1, "", "Be careful."))
     imported = "\n".join(_opening(session, replace(score, monophonic=False), 1, "", "Be careful."))
     assert "Version 1 is an automatic transcription." in transcribed
+    assert "MuScriptor" in transcribed and "independent confirmation" not in transcribed
     assert "Version 1 is an imported chart, not an automatic transcription." in imported
+    assert "MuScriptor" not in imported and "MuScriptor" not in DEFAULT_OVERHAUL_GUIDANCE
     assert len(DEFAULT_OVERHAUL_GUIDANCE) < MAX_GUIDANCE_CHARS
 
 
@@ -244,6 +247,8 @@ def test_a_prepared_folder_goes_to_another_agent_and_back(
     prompt = (folder / "prompt.txt").read_text(encoding="utf-8")
     assert str(video) in prompt and "> The solo" in prompt and "Stay.bass.stem.wav" in prompt
     assert "Version 1 is an automatic transcription." in prompt and "made by MuScriptor" in prompt
+    assert "independent confirmation" in prompt
+    assert "Keep the complete score" in prompt and "Return each changed bar" not in prompt
     assert (folder / "mix.flac").read_bytes() == (tmp_path / "take.flac").read_bytes()
     score = folder / "score.txt"
     assert score.read_text() == (folder / "reference.txt").read_text()
