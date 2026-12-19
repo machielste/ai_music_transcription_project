@@ -100,6 +100,9 @@ substitute for checking the registration context.
   ToneLib's internal File → Open → Browse worked when external opening did not.
 - Respect the deferred near-silence false-note issue in `KNOWN_ISSUES.md`; do not
   change carryover defaults or add a complex detector as an unrelated fix.
+- Songs whose meter is unknown keep their detected beats unrepaired, which gives
+  uneven bars (`KNOWN_ISSUES.md`). Fix the grid itself. Do not force 4/4 or work
+  around the bars in review prompts.
 
 ## Development and verification
 
