@@ -77,60 +77,29 @@ An `#id` keeps a note's identity when it moves or changes. A bad line leaves its
 alone; many bad lines refuse the whole answer, and nothing is saved. Notes the bassist
 asked for in a comment are protected and put back.
 
-## First experiment: give the task to Astra
+## Astra passes (experiments)
 
-The bassist decided on 15 December to keep the first trial deliberately simple: the same
-prompt and tools that Claude gets, plus the whole recording and, if available, a cover
-video. No extra listening, rendering or alignment tools until a real pass shows that one
-is needed. Give the model information and ways to check its work; don't give it tools
-that make the musical decision for it.
+Since 18 December, GPT-6.3 Astra has made whole-song passes through `overhaul prepare`
+and `overhaul publish`, run by hand from a Claude Code session: Stay versions 4 and 5,
+Fairy Tales versions 2 and 3. The run records, the step-by-step runbook and the findings
+are kept outside both repositories, in the workspace's `astra-runs` folder, which is not
+versioned. The facts a built-in runner would need:
 
-### Keep the test fair
-
-Stay is the comparison song. Its project is
-`outputs/native-check-20261218-151012/Stay.basstab`, and version 1 is the common parent.
-
-**A prepared folder sits inside the review folder, next to versions 2 and 3.** An agent
-with file access can read those answers there. `notes_in_range` can also read any version.
-`Stay comparison.md` beside the project describes version 3's findings. So do the pass in
-a folder elsewhere, in a fresh session that has not read any of these:
-
-1. Prepare from version 1, in `transcriber_v3`:
-
-   ```powershell
-   uv run python -m bass_transcriber.review overhaul prepare "outputs\native-check-20261218-151012\Stay.basstab" --version 1
-   ```
-
-   Add `--video "C:\path\cover.mp4"` for a local cover. There is none on this computer
-   yet, and a link alone did not deliver the video in an earlier attempt.
-2. Copy the printed folder to a place outside both repositories. Copy the bass stem and
-   the video there too, and correct their paths in the copied `prompt.txt`. The stem's
-   own folder also contains version 2.
-3. Run Astra there with `prompt.txt`.
-4. Copy only `score.txt` and `report.json` back into the folder from step 1, then:
-
-   ```powershell
-   uv run python -m bass_transcriber.review overhaul publish "<folder from step 1>"
-   ```
-
-   The result becomes the next version with parent 1, and the bassist can switch between
-   all of them while playing. If publish reports problems, nothing was saved: fix the
-   lines and publish again.
-
-This route was tried from start to finish on a throwaway copy of Stay, without a model.
-
-First check that the audio really arrives. Ask about a short passage whose content you
-know before paying for a whole song: a path in a prompt does not attach a file. The stem
-is 105 MB, because it is 32-bit float stereo; `mix.flac` is 37 MB. Both last 4:58. They may
-need a smaller copy.
-
-### Facts about Codex on this computer
-
-- Codex CLI 0.160.0 is installed. npm lists 0.179.0.
-- In 0.160.0 `codex exec` takes `--image`, `--output-schema`, `--json` and MCP servers. It
-  lists no audio or video option.
-- The bassist reports that the newest Codex CLI passes about 15 minutes of audio natively
-  as one file. Nobody has checked that here.
+- **Keep the test fair.** A prepared folder sits inside the review folder, next to the
+  other versions, and the stem's own folder holds earlier answers too. Run the agent on a
+  copy elsewhere that holds only `prompt.txt`, `score.txt`, `reference.txt`, the mix and
+  the stem (and a cover video, if any), with their paths corrected in the prompt.
+- **Audio reaches Astra only through Codex code mode.** `codex exec --enable code_mode`
+  gives an `exec` tool whose `audio()` helper sends clips as audio input. A path in a
+  prompt attaches nothing, and base64 printed in a shell is read as text: one pass made
+  that way only looked as if it had listened. `codex exec` 0.179.0 has no audio flag.
+- **Audio accumulates.** Every clip stays in the session. Once a session holds a lot of
+  audio (the loop began somewhere before about 1,400 s, and about 740 s was fine), Codex
+  compacts without shrinking anything, repeats, and loses its prompt cache each time.
+  `model_auto_compact_token_limit` does not prevent this. Keep a session to about ten
+  minutes of audio.
+- `--approve-for-me` routes approvals to Codex's automatic reviewer. Don't use
+  `--ephemeral`: the session file is the only record of what reached the model.
 
 ### What to change for a built-in Astra runner
 
@@ -155,6 +124,10 @@ need a smaller copy.
   the destination and files before the start, and send only after the bassist agrees.
   Ordinary comment passes must not start sending media as a side effect.
 
+- **Media and its limit.** Hearing needs code mode's `audio()` helper or an equivalent,
+  and the runner should watch for compaction and stop, or keep each session's listening
+  under the limit above.
+
 If the runner fails or media cannot be sent, say so. Don't fall back to another runner or
 to text only without telling the bassist.
 
@@ -165,6 +138,8 @@ to text only without telling the bassist.
 | Version 1 | Transcription of 8 October | 1,209 |
 | Version 2 | Earlier trial: stem, parts of the mix, measurements and sampled video frames | 900 |
 | Version 3 | Claude Opus 5.5, by hand in a Claude Code session, not through the button | 907 |
+| Version 4 | Astra from version 1: mix, stem and cover video. About 95% accurate to the bassist | 906 |
+| Version 5 | Astra from version 1: the same task without the video | 929 |
 
 Version 3 is a mix of rules and manual work. Every note of version 1 was measured in the
 stem (pitch, attack, high-frequency burst). Rules written for this one song then turned
