@@ -45,7 +45,24 @@ Improve this whole bass transcription for accuracy and playability. Use the \
 original recording as the reference. The isolated stem may contain artifacts. A \
 cover may differ in timing, interpretation or fingering. Change as much or as \
 little as the evidence supports. Preserve intentional variations and \
-player-protected choices."""
+player-protected choices.
+
+An automatic transcription starts as version 1, made by MuScriptor, a \
+state-of-the-art transcription model. Its notes are then placed on the \
+recording's beat grid and given strings and frets by an algorithm. MuScriptor \
+outputs only notes, pitch and timing like MIDI, with no confidence scores, so \
+nothing in it has been checked. It has no notion of technique: its version 1 \
+contains no slaps, pops, ghost notes, mutes or slides, and where such techniques \
+are played it can be confused about what was played. Notes can be missing, extra, \
+or wrong in pitch or octave, and their lengths are often inaccurate. It can \
+confuse a root with its octave, or a popped note with something else. A slide can \
+come out as a run of short notes. MuScriptor works in chunks, so errors and \
+repeated notes can appear near chunk boundaries. Loud full-band moments can leak \
+into the bass part as chord-like clusters that a bassist would not play, \
+sometimes high up the neck or not playable at all. Strings and frets are chosen \
+by an algorithm, not heard. MuScriptor struggles most with non-standard bass \
+playing: slap and pop, muted and ghost notes, fast percussive figures and \
+scooped modern tones."""
 
 DEFAULTS = {"review": DEFAULT_GUIDANCE, "overhaul": DEFAULT_OVERHAUL_GUIDANCE}
 

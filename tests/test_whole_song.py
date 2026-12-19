@@ -22,14 +22,14 @@ from test_native_review import (  # noqa: F401
 )
 
 from bass_transcriber.native_score import NativeNote
-from bass_transcriber.review.guidance import DEFAULT_OVERHAUL_GUIDANCE
+from bass_transcriber.review.guidance import DEFAULT_OVERHAUL_GUIDANCE, MAX_GUIDANCE_CHARS
 from bass_transcriber.review.jobs import Cancelled
 from bass_transcriber.review.native import view
 from bass_transcriber.review.native_session import NativeSession
 from bass_transcriber.review.rewrite import Rewrite, RewriteError, read_rewrite
 from bass_transcriber.review.session import load_session, open_session
 from bass_transcriber.review.tools import ReviewTools
-from bass_transcriber.review.whole_song import overhaul, prepare, publish
+from bass_transcriber.review.whole_song import _opening, overhaul, prepare, publish
 
 
 def rewrite(score: Any, *lines: str, **options: Any) -> Rewrite:
@@ -219,6 +219,19 @@ def test_lines_can_be_checked_before_answering(project: Path) -> None:  # noqa: 
     assert report["unreadable_lines"][0].startswith("b2 | ?")
 
 
+def test_the_prompt_says_whether_version_1_was_transcribed_or_imported(
+    project: Path,  # noqa: F811
+) -> None:
+    session = open_session(project)
+    assert isinstance(session, NativeSession)
+    score = session.version_score(1)
+    transcribed = "\n".join(_opening(session, score, 1, "", "Be careful."))
+    imported = "\n".join(_opening(session, replace(score, monophonic=False), 1, "", "Be careful."))
+    assert "Version 1 is an automatic transcription." in transcribed
+    assert "Version 1 is an imported chart, not an automatic transcription." in imported
+    assert len(DEFAULT_OVERHAUL_GUIDANCE) < MAX_GUIDANCE_CHARS
+
+
 def test_a_prepared_folder_goes_to_another_agent_and_back(
     project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],  # noqa: F811
 ) -> None:
@@ -230,6 +243,7 @@ def test_a_prepared_folder_goes_to_another_agent_and_back(
     folder = Path(answer["folder"])
     prompt = (folder / "prompt.txt").read_text(encoding="utf-8")
     assert str(video) in prompt and "> The solo" in prompt and "Stay.bass.stem.wav" in prompt
+    assert "Version 1 is an automatic transcription." in prompt and "made by MuScriptor" in prompt
     assert (folder / "mix.flac").read_bytes() == (tmp_path / "take.flac").read_bytes()
     score = folder / "score.txt"
     assert score.read_text() == (folder / "reference.txt").read_text()

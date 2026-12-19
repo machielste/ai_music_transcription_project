@@ -545,6 +545,12 @@ them. An unreadable line leaves its bar unchanged and is listed; if more than a
 tenth of the lines are unreadable, or a prepared score lost bars, nothing is saved.
 The answer stays in the session's `jobs` folder either way. Standing instructions
 are separate from those for comments: `guidance --mode overhaul show|set|reset`.
+Their default also explains what the agent starts from. An automatic transcription
+begins as MuScriptor's notes, placed on the beat grid and fingered by an algorithm,
+with no techniques, slides or confidence scores. The default lists the mistakes such a
+draft typically contains. The prompt's song section says whether version 1 is an
+automatic transcription or an imported chart, so the description isn't applied to
+an authored chart.
 
 The rest of this section describes ToneLib sessions. Comments, standing
 instructions, own fixes and passes work the same way for both.
