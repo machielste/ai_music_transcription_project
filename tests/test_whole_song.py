@@ -21,7 +21,7 @@ from test_native_review import (  # noqa: F401
     song_score,
 )
 
-from bass_transcriber.native_score import NativeNote
+from bass_transcriber.native_score import NativeBeat, NativeNote
 from bass_transcriber.review.guidance import DEFAULT_OVERHAUL_GUIDANCE, MAX_GUIDANCE_CHARS
 from bass_transcriber.review.jobs import Cancelled
 from bass_transcriber.review.native import view
@@ -72,6 +72,35 @@ def test_a_rewritten_bar_keeps_whatever_still_reads_the_same() -> None:
         n for n in score.notes if n.id not in ("n6", "n7", "n8", "n9")]
     assert {c.kind for c in result.changes} == {"technique", "changed", "refingered"}
     assert all(c.origin == "own" for c in result.changes)
+
+
+@pytest.mark.parametrize("beats_per_bar", [2, 4])
+def test_rewrite_keeps_an_attack_just_inside_its_bar(beats_per_bar: int) -> None:
+    # At 580 ms per beat, .996 is only 2.32 ms short of the next downbeat.
+    beats = tuple(NativeBeat(round(i * 0.58, 2), i % beats_per_bar == 0)
+                  for i in range(2 * beats_per_bar + 1))
+    boundary = beats[beats_per_bar].time
+    score = song_score((NativeNote("a", 0.0, 0.29, 0, 3),
+                        NativeNote("b", boundary, boundary + 0.29, 1, 4)), beats=beats)
+    first = f"b1 | 1@E:3/0.5[S]#a {beats_per_bar}.996@D:5/0.25[P]"
+    result = rewrite(score, first, bar(score, 2), complete=True)
+    assert not result.rejected
+    assert note(result.score, "a").techniques == ("slap",)
+    assert note(result.score, "b") == note(score, "b")
+    added = note(result.score, "v2-1")
+    assert added.start == round(boundary - 0.00232, 6)
+    assert added.end > boundary
+    assert not rewrite(result.score, *view(result.score).splitlines(), complete=True).changes
+
+    for outside in (str(beats_per_bar + 1), f"{beats_per_bar + 1}.004"):
+        invalid = rewrite(score, f"b1 | {outside}@E:5/1")
+        assert invalid.rejected and not invalid.changes
+
+
+def test_rewrite_still_snaps_to_attacks_inside_the_bar() -> None:
+    score = song_score(line((1, 2.5, 1, 0, 3)))
+    result = rewrite(score, bar(score, 1) + " 2.504@G:5/0.5")
+    assert note(result.score, "v2-1").start == note(score, "n1").start
 
 
 def test_notes_are_added_removed_and_moved_between_bars() -> None:

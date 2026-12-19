@@ -5,8 +5,8 @@ See [known issues](KNOWN_ISSUES.md) for reproducible failures and the
 
 ## First playable AI version
 
-1. Cover bar-boundary snapping and cross-bar moves with small synthetic
-   examples. Replay existing complete scores to detect unrelated changes.
+1. Cover moves between bars when either the source or destination line
+   is unreadable. Replay existing complete scores to detect unrelated changes.
 2. Keep draft warnings, rejected locations and material sustain trims visible
    through the player. Exercise the bridge with a fake Astra runner, including
    cancellation after V1 and reopening the latest version.

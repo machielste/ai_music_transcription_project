@@ -188,7 +188,7 @@ def _times(base: NativeSongScore, line: int, shown_start: str, shown_length: str
     if same_start and old is not None:
         start = old.start
     else:
-        start = base.seconds_of(_position(base, line, shown_start))
+        start = _start_seconds(base, line, shown_start)
         if base.bar_of(start) != line:
             raise ValueError(f"beat {shown_start} lies outside this bar")
     if same_length and old is not None:
@@ -205,12 +205,20 @@ def _times(base: NativeSongScore, line: int, shown_start: str, shown_length: str
     return start, end
 
 
-def _position(base: NativeSongScore, line: int, beat: str) -> float | str:
-    if base.grid.has_bars:
-        if float(beat) < 1:
-            raise ValueError("beats count from 1")
-        return f"b{line}:{beat}"
-    return f"beat {beat}" if base.grid.has_beats else float(beat)
+def _start_seconds(base: NativeSongScore, line: int, beat: str) -> float:
+    """Snap a rewritten attack only within the bar that names it."""
+    grid = base.grid
+    if not grid.has_bars:
+        return base.seconds_of(f"beat {beat}" if grid.has_beats else float(beat))
+    if float(beat) < 1:
+        raise ValueError("beats count from 1")
+    seconds = grid.seconds_at(grid.bar_start(line) + float(beat) - 1)
+    snapped = base.snapped(seconds)
+    # A late attack can be within 5 ms of the next downbeat. Keep its own
+    # time in that case, subject to the same bar check as any other onset.
+    if seconds >= 0 and base.bar_of(snapped) != line:
+        return round(seconds, TIME_DECIMALS)
+    return snapped
 
 
 def _techniques(text: str, marks: str, old: ScoreNote | None) -> tuple[str, ...]:

@@ -63,20 +63,21 @@ the recording. That means dropping spurious beats and joining half bars whatever
 meter, while keeping genuinely odd bars. It is not designed yet. Measure a fix
 against the table above.
 
-## A valid attack can snap into the next bar during an overhaul
+## An overhaul could snap a valid attack into the next bar (resolved)
 
-**Status: open. Reproduced by replaying a saved answer on 2026-12-19.**
+**Status: fixed and verified by replay on 2026-12-19.**
 
 In Premonition of Summer, bar 253 starts at 539.840 s, beat 2 at 540.420 s
 and bar 254 at 541.000 s. The submitted position `b253:2.996` means
-540.997680 s. The 5 ms tolerance in `review/native.py` snaps the start to
-541.000 s. The bar check in `review/rewrite.py` then rejects the entire
+540.997680 s. The 5 ms tolerance in `review/native.py` snapped the start to
+541.000 s. The bar check in `review/rewrite.py` then rejected the entire
 four-note line as outside its own bar.
 
-An in-memory test kept the unsnapped onset when it was inside the named bar
-and only the snap crossed the boundary. That recovered this line and left the
-other 15 published scores identical. This exception is not implemented.
-Test genuinely out-of-bar positions separately from near-boundary onsets.
+The whole-song reader now keeps the unsnapped onset when snapping would
+move it out of the named bar. The bar check still rejects positions outside
+that bar. Sustains and comment edits keep their existing timing rules.
+Replaying the saved answers recovered only these four notes' edits and left
+the other 15 scores identical. Existing published versions are unchanged.
 
 ## Rejected lines and automatic changes in whole-song results
 
