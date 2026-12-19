@@ -573,7 +573,13 @@ uv run python -m bass_transcriber.review transcribe "song.mp3" --output-root out
 
 This is what the player's **New transcription** runs. It transcribes the recording
 into a new run folder, exactly as `generate` does, which makes version 1: MuScriptor's
-notes, fingered with the chosen style. With `--overhaul astra` or `claude` that agent
+notes, fingered with the chosen style. `--tuning DADG` instead of `--strings` makes a
+four-string drop D song (`EADG` and `BEADG` are the standard choices). Notes down to
+the low D are kept, the fingering treats drop D's octave (two strings up at the same
+fret) and root-fifth-octave on one fret as compact shapes, and the run folder is
+named like `song.4-string-DADG.combined`. The AI passes call the two D strings D1 and
+D2. Drop D is offered only here and in the player, not in `generate`, the desktop
+window or the Explorer menu. With `--overhaul astra` or `claude` that agent
 then goes over the whole song and makes version 2. Progress lines come first, and
 `{"event": "project", "path": ...}` as soon as the project exists. If the pass fails
 or is cancelled, version 1 stays and the answer gives `overhaul_error`.

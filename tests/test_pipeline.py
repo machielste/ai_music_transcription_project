@@ -15,7 +15,7 @@ from bass_transcriber.pipeline import (
     raw_notes_path_for,
     rewrite_gp5_fingering,
 )
-from bass_transcriber.tab import PrunedChord
+from bass_transcriber.tab import DROP_D_STRINGS, EADG_STRINGS, PrunedChord
 
 
 def test_output_path_uses_source_stem() -> None:
@@ -438,8 +438,11 @@ def test_process_song_retains_structured_debug_log_on_failure(
     assert transcription_stage["status"] == "failed"
 
 
+@pytest.mark.parametrize(("tuning", "strings"), [(None, EADG_STRINGS),
+                                                ("DADG", DROP_D_STRINGS)])
 def test_completed_result_can_be_reexported_with_another_fingering(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tuning: str | None,
+    strings: tuple[tuple[int, int], ...],
 ) -> None:
     source = tmp_path / "source.wav"
     source.write_bytes(b"audio")
@@ -463,6 +466,7 @@ def test_completed_result_can_be_reexported_with_another_fingering(
         notes=notes,
         rhythm=rhythm,
         five_string=False,
+        tuning=tuning,
     )
     received: dict[str, object] = {}
 
@@ -493,6 +497,7 @@ def test_completed_result_can_be_reexported_with_another_fingering(
         "title": "source - Bass",
         "fingering_profile": "compact",
         "five_string": False,
+        "strings": strings,
     }
 
 
@@ -701,3 +706,37 @@ def test_separation_failure_stops_pipeline_and_retains_debug_log(
     assert any(s["name"] == "bass_separation" and s["status"] == "failed"
                for s in debug["stages"])
     assert not (destination / "song.bass.raw.notes.json").exists()
+
+
+def test_a_drop_d_transcription_keeps_the_low_d_in_its_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source.mp3"
+    source.write_bytes(b"audio")
+    notes = [BassNote(pitch, i * 0.25, i * 0.25 + 0.25, "electric_bass")
+             for i, pitch in enumerate((26, 27, 28))]
+    rhythm = RhythmGrid("test", 120.0, 4, 0.0, (0.0, 0.5), 0.0)
+    progress: list[str] = []
+    monkeypatch.setattr(pipeline.shutil, "which", lambda name: "ffmpeg")
+    monkeypatch.setattr(pipeline, "_convert_to_wav",
+                        lambda ffmpeg, input_path, output_path: output_path.write_bytes(b"wav"))
+    monkeypatch.setattr(pipeline, "transcribe_bass", lambda *args, **kwargs: notes)
+    monkeypatch.setattr(pipeline, "detect_rhythm", lambda *args, **kwargs: rhythm)
+
+    with pytest.raises(ValueError, match="unknown tuning 'DGCF'"):
+        pipeline.process_song(source, tmp_path / "never", tuning="DGCF")
+    assert not (tmp_path / "never").exists()
+    # The tuning decides the string count; five_string's default does not add a B.
+    result = pipeline.process_song(source, tmp_path / "exports", tuning="DADG",
+                                   generate_gp5=False,
+                                   progress=lambda fraction, message: progress.append(message))
+
+    assert (result.five_string, result.tuning, result.warnings) == (False, "DADG", ())
+    assert "Generating editable four-string DADG fingering draft" in progress
+    assert result.fingering_draft is not None
+    draft = json.loads(result.fingering_draft.read_text(encoding="utf-8"))
+    assert draft["tuning"]["name"] == "DADG"
+    assert [s["open_pitch"] for s in draft["tuning"]["strings"]] == [43, 38, 33, 26]
+    assert [(n["string"], n["fret"]) for n in draft["notes"]] == [(4, 0), (4, 1), (4, 2)]
+    debug = json.loads(result.debug_log.read_text(encoding="utf-8"))
+    assert debug["configuration"]["tuning"] == "DADG"

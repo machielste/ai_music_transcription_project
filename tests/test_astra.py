@@ -31,7 +31,7 @@ from bass_transcriber.review import astra, whole_song
 from bass_transcriber.review.jobs import Cancelled
 from bass_transcriber.review.native_session import NativeSession
 from bass_transcriber.review.session import load_session, open_session
-from bass_transcriber.tab import FINGERING_PROFILES
+from bass_transcriber.tab import FINGERING_PROFILES, TUNINGS
 
 
 def native(song: Path) -> NativeSession:
@@ -246,6 +246,7 @@ def test_the_agents_say_what_they_get_and_whether_they_can_run(
 def test_the_command_line_offers_the_real_agents_and_styles() -> None:
     assert review_main.AGENTS == whole_song.AGENTS
     assert tuple(FINGERING_PROFILES) == review_main.FINGERING_PROFILES
+    assert tuple(TUNINGS) == review_main.TUNINGS
 
 
 def test_a_recording_becomes_version_1_and_then_version_2(
@@ -301,3 +302,14 @@ def test_a_recording_becomes_version_1_and_then_version_2(
     assert code == 0 and final["result"] is None and "usage limit" in final["overhaul_error"]
     assert calls["destination"].name == "Take.5-string.balanced"
     assert Path(final["project"]).is_file()
+
+    code = review_main.main(["transcribe", str(recording), "--output-root", str(tmp_path / "out"),
+                             "--tuning", "DADG"])
+    final = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert code == 0 and final["ok"]
+    assert (calls["five_string"], calls["tuning"]) == (False, "DADG")
+    assert calls["destination"].name == "Take.4-string-DADG.combined"
+    with pytest.raises(SystemExit):  # One or the other.
+        review_main.build_parser().parse_args(
+            ["transcribe", str(recording), "--output-root", "x", "--strings", "5",
+             "--tuning", "DADG"])

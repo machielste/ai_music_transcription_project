@@ -2,13 +2,16 @@
 
 from bass_transcriber.tab.fingering import (
     BEADG_STRINGS,
+    DROP_D_STRINGS,
     EADG_STRINGS,
     FINGERING_PROFILES,
+    TUNINGS,
     FingeringCandidate,
     FingeringEvent,
     FingeringProfile,
     generate_candidates,
     optimize_fingering,
+    tuning_name,
 )
 from bass_transcriber.tab.timeline import (
     FingeringTimeline,
@@ -21,8 +24,10 @@ from bass_transcriber.tab.timeline import (
 
 __all__ = [
     "BEADG_STRINGS",
+    "DROP_D_STRINGS",
     "EADG_STRINGS",
     "FINGERING_PROFILES",
+    "TUNINGS",
     "FingeringCandidate",
     "FingeringEvent",
     "FingeringProfile",
@@ -34,4 +39,5 @@ __all__ = [
     "optimize_fingering",
     "slot_duration_seconds",
     "source_aligned_seconds",
+    "tuning_name",
 ]

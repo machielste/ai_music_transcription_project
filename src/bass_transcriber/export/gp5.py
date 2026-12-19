@@ -32,6 +32,7 @@ from bass_transcriber.tab import (
     PrunedChord,
     ResolvedTabNote,
     build_fingering_timeline,
+    tuning_name,
 )
 from bass_transcriber.tab.clock import slot_clock
 
@@ -88,20 +89,23 @@ def write_gp5(
     title: str,
     fingering_profile: str | None = "balanced",
     five_string: bool = True,
+    strings: Sequence[tuple[int, int]] | None = None,
 ) -> GP5ExportResult:
-    """Write a first-pass 4/4 GP5 score for a four- or five-string bass."""
-    strings = BEADG_STRINGS if five_string else EADG_STRINGS
-    tuning_name = "BEADG" if five_string else "EADG"
+    """Write a first-pass 4/4 GP5 score for a four- or five-string bass.
+
+    ``strings``, such as ``DROP_D_STRINGS``, takes the place of ``five_string``.
+    """
+    chosen = tuple(strings) if strings else BEADG_STRINGS if five_string else EADG_STRINGS
     tab_notes, dropped_pitches, pruned_chords = _quantize_and_finger(
         notes,
         grid,
         fingering_profile,
-        strings,
+        chosen,
     )
     if not tab_notes:
         if dropped_pitches:
             raise ValueError(
-                f"cannot export: every transcribed note is outside {tuning_name} range"
+                f"cannot export: every transcribed note is outside {tuning_name(chosen)} range"
             )
         raise ValueError("cannot export an empty transcription")
 
@@ -110,7 +114,7 @@ def write_gp5(
         tab_notes,
         grid,
         title=title,
-        strings=strings,
+        strings=chosen,
     )
     return GP5ExportResult(
         len(tab_notes),
@@ -216,8 +220,7 @@ def _new_song(
         tempoName="Detected tempo",
     )
     track = song.tracks[0]
-    tuning_name = "BEADG" if len(strings) == 5 else "EADG"
-    track.name = f"Bass ({len(strings)}-string {tuning_name})"
+    track.name = f"Bass ({len(strings)}-string {tuning_name(strings)})"
     track.fretCount = 24
     track.indicateTuning = True
     track.strings = [GuitarString(number, pitch) for number, pitch in strings]

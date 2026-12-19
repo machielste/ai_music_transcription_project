@@ -17,6 +17,7 @@ from bass_transcriber.tab.fingering import (
     generate_candidates,
     normalize_profile_name,
     optimize_fingering,
+    tuning_name,
     upper_b_string_cost,
 )
 
@@ -345,7 +346,6 @@ def _choose_fingering(
         for candidate in generate_candidates(pitch, strings=strings)
     ]
     if not candidates:
-        tuning_name = "BEADG" if len(strings) == 5 else "EADG"
-        raise ValueError(f"MIDI pitch {pitch} is outside {tuning_name} range")
+        raise ValueError(f"MIDI pitch {pitch} is outside {tuning_name(strings)} range")
     fret, string = min(candidates)
     return string, fret

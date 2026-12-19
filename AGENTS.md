@@ -81,7 +81,10 @@ substitute for checking the registration context.
 - Use the original recording for rhythm, synchronized playback, and ToneLib
   backing audio. The separated bass stem serves transcription and spectral cleanup.
 - Guitar Pro string numbers run highest to lowest: G is 1; low B is 5 in BEADG.
-  Four-string EADG must not produce B-string placements.
+  Four-string EADG must not produce B-string placements. Four-string drop D
+  (`DADG`, in `TUNINGS`) is offered by the review `transcribe` command and the
+  player only. Fingering shapes are defined by strings, not frets, so standard
+  tunings and drop D share them; keep standard-tuning placements unchanged.
 - Balanced, Punish open strings (`avoid_open`), and Combined are supported for
   both tunings. Combined retains the five-string penalty for B-string positions
   at fret 5 and above. It is a soft penalty, not a ban on necessary placements.

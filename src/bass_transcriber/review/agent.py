@@ -219,8 +219,7 @@ def build_prompt(session: Session, score: ReviewScore, version: int,
         "comments. They take precedence over the defaults above.\n\n"
         + "\n".join(f"> {line}" for line in (guidance or DEFAULT_GUIDANCE).splitlines()),
         "## Song",
-        describe_bass(score) + ' In edits, name a string by its letter ("A"), as the bar '
-        "view does.",
+        describe_bass(score) + ' In edits, name a string as the bar view does ("A").',
         describe_timing(score) + f" Fingering style: {session.profile or 'lowest fret'}.",
         evidence,
         f"You are editing version {version}.",
@@ -333,8 +332,8 @@ _NATIVE_RULES = """\
   giving only the end changes the length.
 - Use musical positions for start and end. Exact seconds are possible when the
   player clearly plays off the beat; do not "correct" such notes otherwise.
-- "string" is the string's letter, e.g. {"string":"A","fret":2}. Giving string
-  and fret sets where the note is played and keeps its pitch unless you also
+- "string" is the string's name in the bar view, e.g. {"string":"A","fret":2}. Giving
+  string and fret sets where the note is played and keeps its pitch unless you also
   change the pitch; a placement that does not sound the pitch is rejected. Giving
   a note's current string and fret keeps it where it is.
 - "techniques" replaces the note's whole list: slap, pop, ghost, palm_mute,

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TypeGuard, cast
 
 from bass_transcriber.models import RhythmGrid
-from bass_transcriber.tab import FingeringTimeline, PrunedChord, ResolvedTabNote
+from bass_transcriber.tab import FingeringTimeline, PrunedChord, ResolvedTabNote, tuning_name
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +60,7 @@ def write_fingering_json(
         "title": title,
         "fingering_profile": profile,
         "tuning": {
-            "name": "BEADG" if len(strings) == 5 else "EADG",
+            "name": tuning_name(strings),
             "fret_count": fret_count,
             "strings": [
                 {"number": number, "open_pitch": open_pitch}

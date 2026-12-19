@@ -23,9 +23,11 @@ from bass_transcriber.review.guidance import (
 from bass_transcriber.review.session import Session, open_session
 
 # Written out so that every quick command starts without the heavy modules; a test
-# keeps them equal to whole_song.AGENTS and bass_transcriber.tab.FINGERING_PROFILES.
+# keeps them equal to whole_song.AGENTS and bass_transcriber.tab's FINGERING_PROFILES
+# and TUNINGS.
 AGENTS = ("astra", "claude")
 FINGERING_PROFILES = ("balanced", "avoid_open", "combined")
+TUNINGS = ("EADG", "BEADG", "DADG")
 
 
 def _emit(document: dict[str, Any], stream: TextIO | None = None) -> None:
@@ -77,8 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
                            "optionally overhaul it")
     transcribe.add_argument("audio", type=Path)
     transcribe.add_argument("--output-root", type=Path, required=True)
-    transcribe.add_argument("--strings", type=int, choices=(4, 5), default=4,
-                            help="4=EADG, 5=BEADG")
+    bass = transcribe.add_mutually_exclusive_group()
+    bass.add_argument("--strings", type=int, choices=(4, 5), default=4, help="4=EADG, 5=BEADG")
+    bass.add_argument("--tuning", choices=TUNINGS,
+                      help="open strings from low to high, in place of --strings; DADG is drop D")
     transcribe.add_argument("--fingering-profile", choices=FINGERING_PROFILES,
                             default="combined")
     transcribe.add_argument("--overhaul", choices=AGENTS,
@@ -153,21 +157,23 @@ def _transcribe(args: argparse.Namespace) -> dict[str, Any]:
     A failed or cancelled pass leaves the transcription in place; the answer says so.
     """
     from bass_transcriber.output_folders import create_run_folder
-    from bass_transcriber.pipeline import process_song
+    from bass_transcriber.pipeline import process_song, strings_for
     from bass_transcriber.review import whole_song
     from bass_transcriber.review.native_session import NativeSession
 
     audio: Path = args.audio
     if not audio.is_file():
         raise ValueError(f"recording not found: {audio}")
-    folder = create_run_folder(audio.resolve(), args.output_root, args.strings,
-                               args.fingering_profile)
+    strings = len(strings_for(args.strings == 5, args.tuning))
+    folder = create_run_folder(audio.resolve(), args.output_root, strings,
+                               args.fingering_profile, tuning=args.tuning)
     _progress(f"Transcribing into {folder.name}")
     player = sys.stdout
     with contextlib.redirect_stdout(sys.stderr):  # The models' own logging stays off stdout.
         result = process_song(
             audio, folder, separate_bass=True, merge_sustained_retriggers=True,
-            five_string=args.strings == 5, fingering_profile=args.fingering_profile,
+            five_string=strings == 5, tuning=args.tuning,
+            fingering_profile=args.fingering_profile,
             generate_gp5=False, generate_tonelib=False, generate_basstab=True,
             progress=lambda fraction, message: _progress(f"{message} ({fraction:.0%})", player),
         )

@@ -4,6 +4,7 @@ import guitarpro
 
 from bass_transcriber.export.gp5 import write_gp5
 from bass_transcriber.models import BassNote, RhythmGrid
+from bass_transcriber.tab import DROP_D_STRINGS
 from bass_transcriber.tab.clock import constant_tempo_schedule
 
 
@@ -251,3 +252,16 @@ def test_gp5_ties_only_the_longer_tone_when_chord_durations_differ(
     assert [(note.realValue, note.type.name) for note in sounding_beats[1].notes] == [
         (47, "tie")
     ]
+
+
+def test_gp5_writes_a_drop_d_track(tmp_path: Path) -> None:
+    output = tmp_path / "drop-d.gp5"
+    grid = RhythmGrid("test", 120.0, 4, 0.0, (0.0, 0.5), 0.0)
+    notes = [BassNote(26, 0.0, 0.25, "electric_bass"), BassNote(40, 0.25, 0.5, "electric_bass")]
+
+    result = write_gp5(output, notes, grid, title="Drop", strings=DROP_D_STRINGS)
+    track = guitarpro.parse(str(output)).tracks[0]
+
+    assert [string.value for string in track.strings] == [43, 38, 33, 26]
+    assert track.name == "Bass (4-string DADG)"
+    assert result.exported_note_count == 2 and result.dropped_pitches == ()

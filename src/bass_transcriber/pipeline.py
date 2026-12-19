@@ -29,8 +29,10 @@ from bass_transcriber.separation import separate_bass as separate_bass_audio
 from bass_transcriber.tab import (
     BEADG_STRINGS,
     EADG_STRINGS,
+    TUNINGS,
     build_fingering_timeline,
     source_aligned_seconds,
+    tuning_name,
 )
 from bass_transcriber.transcription.muscriptor import TranscriptionTrace, transcribe_bass
 
@@ -58,6 +60,16 @@ class ProcessingResult:
     tonelib_song: Path | None = None
     bass_stem: Path | None = None
     basstab: Path | None = None
+    tuning: str | None = None  # A name from TUNINGS; None is standard tuning.
+
+
+def strings_for(five_string: bool, tuning: str | None = None) -> tuple[tuple[int, int], ...]:
+    """The strings of a tuning named in ``TUNINGS``, else standard four or five strings."""
+    if tuning is None:
+        return BEADG_STRINGS if five_string else EADG_STRINGS
+    if tuning not in TUNINGS:
+        raise ValueError(f"unknown tuning {tuning!r}; choose from {', '.join(TUNINGS)}")
+    return TUNINGS[tuning]
 
 
 def output_path_for(source: Path, destination: Path) -> Path:
@@ -96,6 +108,7 @@ def process_song(
     raw_notes_input: Path | None = None,
     fingering_profile: str | None = "balanced",
     five_string: bool = True,
+    tuning: str | None = None,
     generate_gp5: bool = True,
     generate_tonelib: bool = False,
     generate_basstab: bool = False,
@@ -105,8 +118,11 @@ def process_song(
     """Run transcription through an editable draft and write the chosen formats.
 
     ``generate_basstab`` needs neither GP5 nor ToneLib output. ``output_stem``
-    names generated artifacts without changing the source identity.
+    names generated artifacts without changing the source identity. ``tuning``
+    names one of ``TUNINGS``, such as ``"DADG"`` for drop D, in place of ``five_string``.
     """
+    strings = strings_for(five_string, tuning)
+    five_string = len(strings) == 5
     if not source.is_file():
         raise FileNotFoundError(f"music file does not exist: {source}")
     if raw_notes_input is not None and not raw_notes_input.is_file():
@@ -151,7 +167,7 @@ def process_song(
             "rhythm_detector_requested": "auto",
             "fingering_profile": fingering_profile,
             "five_string": five_string,
-            "tuning": "BEADG" if five_string else "EADG",
+            "tuning": tuning_name(strings),
             "generate_gp5": generate_gp5,
             "generate_tonelib": generate_tonelib,
             "generate_basstab": generate_basstab,
@@ -305,7 +321,8 @@ def process_song(
                 )
 
             string_description = "five-string" if five_string else "four-string"
-            strings = BEADG_STRINGS if five_string else EADG_STRINGS
+            if tuning is not None and tuning not in ("EADG", "BEADG"):
+                string_description += f" {tuning}"
             title = f"{source.stem} - Bass"
             _notify(progress, 0.93, f"Generating editable {string_description} fingering draft")
             with debug_run.stage("fingering_draft"):
@@ -342,6 +359,7 @@ def process_song(
                         title=title,
                         fingering_profile=fingering_profile,
                         five_string=five_string,
+                        strings=strings,
                     )
                 with debug_run.stage("gp5_copy_to_destination"):
                     shutil.copy2(temporary_gp5, final_output)
@@ -396,11 +414,9 @@ def process_song(
                 for pitch, count in pitch_counts.items()
             )
             count = len(export_result.dropped_pitches)
-            tuning_name = "BEADG" if five_string else "EADG"
-            string_count = 5 if five_string else 4
             warning_message = (
                 f"Dropped {count} note{'s' if count != 1 else ''} outside the "
-                f"{string_count}-string {tuning_name} range. "
+                f"{len(strings)}-string {tuning_name(strings)} range. "
                 f"MIDI pitch{'es' if len(pitch_counts) != 1 else ''}: "
                 f"{pitch_summary}."
             )
@@ -497,6 +513,7 @@ def process_song(
             tonelib_song=final_song,
             bass_stem=bass_stem,
             basstab=final_basstab,
+            tuning=tuning,
         )
     except Exception as error:
         if not reused_raw_notes:
@@ -529,6 +546,7 @@ def rewrite_gp5_fingering(
             title=f"{result.source.stem} - Bass",
             fingering_profile=fingering_profile,
             five_string=result.five_string,
+            strings=strings_for(result.five_string, result.tuning),
         )
         temporary_output.replace(result.output)
     _export_tonelib_for_result(result)
@@ -545,7 +563,7 @@ def rewrite_fingering_draft(
     draft = result.fingering_draft
     if draft is None:
         draft = fingering_path_for(result.source, result.output.parent)
-    strings = BEADG_STRINGS if result.five_string else EADG_STRINGS
+    strings = strings_for(result.five_string, result.tuning)
     timeline = build_fingering_timeline(
         result.notes,
         result.rhythm,

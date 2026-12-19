@@ -46,6 +46,8 @@ def test_folder_reservations_preserve_previous_and_concurrent_results(tmp_path: 
     assert len(set(folders)) == 8
     assert all(folder.is_dir() and folder.parent == tmp_path for folder in folders)
     assert tmp_path / "Song name.4-string.balanced" in folders
+    assert create_run_folder(source, tmp_path, 4, "combined", tuning="DADG").name == (
+        "Song name.4-string-DADG.combined")
     assert create_run_folder(source, tmp_path, 5, "avoid_open").name == (
         "Song name.5-string.avoid_open"
     )

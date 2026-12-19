@@ -5,12 +5,16 @@ import pytest
 
 from bass_transcriber.models import BassNote, RhythmGrid
 from bass_transcriber.tab import (
+    BEADG_STRINGS,
+    DROP_D_STRINGS,
     EADG_STRINGS,
     FINGERING_PROFILES,
+    TUNINGS,
     FingeringEvent,
     build_fingering_timeline,
     generate_candidates,
     optimize_fingering,
+    tuning_name,
 )
 from bass_transcriber.tab.fingering import (
     FingeringCandidate,
@@ -321,3 +325,40 @@ def test_chords_avoid_upper_b_unless_needed_for_all_notes(
     assert len({note.string for note in result.notes}) == len(pitches)
     upper_b_notes = [note for note in result.notes if note.string == 5 and note.fret >= 5]
     assert len(upper_b_notes) == (1 if len(pitches) == 5 else 0)
+
+
+def test_drop_d_lowers_the_e_string_to_d_and_keeps_its_low_notes() -> None:
+    assert {name: tuning_name(strings) for name, strings in TUNINGS.items()} == {
+        "EADG": "EADG", "BEADG": "BEADG", "DADG": "DADG"}
+    assert DROP_D_STRINGS == ((1, 43), (2, 38), (3, 33), (4, 26))
+    assert tuning_name(BEADG_STRINGS) == "BEADG"
+    grid = RhythmGrid("test", 120.0, 4, 0.0, (0.0, 0.5), 0.0)
+    notes = [BassNote(pitch, i * 0.25, i * 0.25 + 0.25, "electric_bass")
+             for i, pitch in enumerate((26, 27, 28))]
+
+    drop_d = build_fingering_timeline(notes, grid, "combined", strings=DROP_D_STRINGS)
+    standard = build_fingering_timeline(notes, grid, "combined", strings=EADG_STRINGS)
+
+    assert [(n.string, n.fret) for n in drop_d.notes] == [(4, 0), (4, 1), (4, 2)]
+    assert not drop_d.dropped_pitches and standard.dropped_pitches == (26, 27)
+
+
+def test_drop_d_octaves_and_power_chords_count_as_compact_shapes() -> None:
+    profile = FINGERING_PROFILES["combined"]
+    events = [FingeringEvent(p, i * 2, i * 2 + 2) for i, p in enumerate((28, 35, 40))]
+    one_fret = [_SearchState(FingeringCandidate(s, 2), 1) for s in (4, 3, 2)]
+    # From the low D the fifth and octave sit at the root's own fret.
+    assert _root_fifth_octave_cost(events, 2, *one_fret, profile) == (
+        -profile.root_fifth_octave_reward)
+    low, octave, open_g = (_SearchState(FingeringCandidate(s, f), 5)
+                           for s, f in ((4, 5), (2, 5), (1, 0)))
+    octave_cost = _transition_cost(FingeringEvent(31, 0, 2), low, FingeringEvent(43, 2, 4),
+                                   octave, profile, 0.0625)
+    assert octave_cost < _transition_cost(FingeringEvent(31, 0, 2), low,
+                                          FingeringEvent(43, 2, 4), open_g, profile, 0.0625)
+
+    octaves = [FingeringEvent(p, i * 2, i * 2 + 2)
+               for i, p in enumerate((31, 43, 31, 43, 41, 29, 41, 29))]
+    result = optimize_fingering(octaves, "balanced", strings=DROP_D_STRINGS)
+    assert [(c.string, c.fret) for c in result] == [
+        (4, 5), (2, 5), (4, 5), (2, 5), (2, 3), (4, 3), (2, 3), (4, 3)]

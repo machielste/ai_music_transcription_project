@@ -99,7 +99,9 @@ class ReviewScore(ABC):
 
     @property
     def tuning_name(self) -> str:
-        return "".join(self.string_name(n) for n, _ in sorted(self.strings, reverse=True))
+        """``EADG``; spaced when a name is longer than a letter, as in ``D1 A D2 G``."""
+        names = [self.string_name(n) for n, _ in sorted(self.strings, reverse=True)]
+        return (" " if any(len(name) > 1 for name in names) else "").join(names)
 
     def lane(self, string: int) -> int:
         """Zero for the lowest sounding string, as the tab player numbers lanes."""

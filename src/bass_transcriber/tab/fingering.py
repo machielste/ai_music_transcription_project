@@ -15,6 +15,14 @@ BEADG_STRINGS: tuple[tuple[int, int], ...] = (
     (5, 23),  # B0
 )
 EADG_STRINGS: tuple[tuple[int, int], ...] = BEADG_STRINGS[:-1]
+DROP_D_STRINGS: tuple[tuple[int, int], ...] = (*EADG_STRINGS[:-1], (4, 26))  # D1
+# The tunings a new transcription can use, named by their open strings, lowest first.
+TUNINGS: dict[str, tuple[tuple[int, int], ...]] = {
+    "EADG": EADG_STRINGS,
+    "BEADG": BEADG_STRINGS,
+    "DADG": DROP_D_STRINGS,
+}
+_LETTERS = ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
 
 _HAND_SPAN_FRETS = 4
 _REPEATED_PHRASE_NOTES = 6
@@ -130,6 +138,11 @@ class _SearchState:
     hand_position: int
 
 
+def tuning_name(strings: Sequence[tuple[int, int]]) -> str:
+    """Open strings from lowest to highest, such as ``"BEADG"`` or ``"DADG"`` for drop D."""
+    return "".join(_LETTERS[pitch % 12] for _, pitch in sorted(strings, reverse=True))
+
+
 def generate_candidates(
     pitch: int,
     *,
@@ -228,8 +241,7 @@ def _generate_search_states(
     candidates = [generate_candidates(event.pitch, strings=strings) for event in events]
     for event, options in zip(events, candidates, strict=True):
         if not options:
-            tuning_name = "BEADG" if len(strings) == 5 else "EADG"
-            raise ValueError(f"MIDI pitch {event.pitch} is outside {tuning_name} range")
+            raise ValueError(f"MIDI pitch {event.pitch} is outside {tuning_name(strings)} range")
 
     hand_positions = sorted(
         {
@@ -332,10 +344,11 @@ def _root_fifth_octave_cost(
     if any((events[i].start_slot - events[i - 1].end_slot) > 8
            for i in (index - 1, index)):
         return 0.0
+    # On adjacent strings the pitches fix the frets: two up from the root in fourths
+    # tuning, and the root's own fret from drop D's low string.
     compact = (
         root.fret > 0 and fifth.string == root.string - 1
         and octave.string == root.string - 2
-        and fifth.fret == octave.fret == root.fret + 2
     )
     return -profile.root_fifth_octave_reward if compact else 0.0
 
@@ -514,10 +527,8 @@ def _transition_cost(
             if interval > 0
             else (current.candidate, previous.candidate)
         )
-        conventional_octave = (
-            higher.string == lower.string - 2
-            and higher.fret == lower.fret + 2
-        )
+        # Two strings up: two frets higher in fourths, the same fret from drop D's low string.
+        conventional_octave = higher.string == lower.string - 2
         if conventional_octave:
             cost -= profile.octave_shape_reward
         else:

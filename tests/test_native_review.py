@@ -133,6 +133,7 @@ def test_strings_that_share_a_letter_get_distinct_names() -> None:
         title="", recording_seconds=12, monophonic=True)
     assert drop_d.string_numbers == {"G": 1, "D2": 2, "A": 3, "D1": 4}
     assert "@D1:0/" in view(drop_d)
+    assert drop_d.tuning_name == "D1 A D2 G"
     flat = NativeSongScore.of(
         NativeScore((27, 32, 37, 42), (NativeNote("a", 1, 2, 0, 0),), BEATS),
         title="", recording_seconds=12, monophonic=True)
