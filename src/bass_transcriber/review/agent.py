@@ -356,6 +356,12 @@ _NATIVE_RULES = """\
   arriving early means a last point at slide_to, and a scoop may end on the
   starting fret. Points keep their share of the note when it is retimed. A new
   slide_to replaces the whole slide; slide_path [] removes only the points.
+- slide_path also goes with slide_unpitched_to when the hand holds or reaches a
+  fret and then leaves it without a pitch to land on: {"slide_unpitched_to":1,
+  "slide_path":[{"at":"b12:2.5","fret":7}]} on a note at fret 7 holds 7 until
+  b12:2.5, then trails down towards 1. The trail runs from the last point to
+  the note's end and must move away from that point's fret; its direction is
+  that last step, so 7, then 2, then a trail towards 3 trails upwards.
 - Every edit carries an "origin" and a short "reason". "requested" means a
   comment asked for it; give that comment's id in "comment". "own" means you
   decided it yourself.

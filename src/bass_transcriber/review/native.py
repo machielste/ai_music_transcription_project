@@ -409,7 +409,12 @@ travels audibly between frets; give it points along the way as >fret@beats, beat
 after the note's start, in the same
 unit as its length: 1@A:5/1>5@0.5>7 holds 5 for half a beat, then slides to 7;
 1@A:5/1>7@0.25 arrives early and rings on 7; 1@A:7/1>9@0.25>7@0.5 scoops up and
-back. Every point but the last needs its @."""
+back. Every point but the last needs its @. A slide may end in a ~ trail after its
+timed points instead, when the hand leaves a held or reached fret without a pitch
+to land on: 1@E:7/1.5>7@0.5~1 holds 7 for half a beat, then trails down towards 1;
+1@E:7/1.5>7@0.4>2@1~3 holds 7, slides to 2 by beat 1, then trails up towards 3.
+The trail comes last, takes no @, and moves away from the last point's fret,
+which sets its direction."""
 
 BEAT_LEGEND = """\
 This recording has beats but no known bar lines, so each line holds four beats and
@@ -501,29 +506,85 @@ def token(score: NativeSongScore, note: ScoreNote) -> str:
                     if name in TECHNIQUE_MARKS)
     legato = "".join(LEGATO_PREFIXES[name] for name in note.techniques
                      if name in LEGATO_PREFIXES)
-    slide = slide_text(score, note) + (
-        "" if note.slide_unpitched_to is None else f"~{note.slide_unpitched_to}")
+    slide = slide_text(score, note)
     start, length = shown_timing(score, note)
     return (f"{legato}{start}@{score.string_name(note.string)}:{note.fret}/{length}"
             f"{f'[{marks}]' if marks else ''}{slide}{'*' if note.pinned else ''}#{note.id}")
 
 
 def slide_text(score: NativeSongScore, note: ScoreNote) -> str:
-    """A pitched slide as the view prints it: ">9", or with its points, ">5@0.5>9"."""
-    if note.slide_to is None:
-        return ""
+    """A slide as the view prints it: ">9", ">5@0.5>9", "~3" or "~3" after timed
+    points, as in ">7@0.5~1", which holds fret 7 and then trails off towards 1."""
     points = "".join(f">{fret}@{_number(_offset(score, note, at))}"
                      for at, fret in note.slide_path)
-    held = bool(note.slide_path) and note.slide_path[-1][1] == note.slide_to
-    return points + ("" if held else f">{note.slide_to}")
+    if note.slide_to is not None:
+        held = bool(note.slide_path) and note.slide_path[-1][1] == note.slide_to
+        # An imported note may carry both kinds, as in ">0~7"; the pitched one leads.
+        both = "" if note.slide_unpitched_to is None else f"~{note.slide_unpitched_to}"
+        return points + ("" if held else f">{note.slide_to}") + both
+    if note.slide_unpitched_to is not None:
+        return points + f"~{note.slide_unpitched_to}"
+    return ""
+
+
+SlideReading = tuple[int | None, int | None, tuple[tuple[float, int], ...]]
+
+
+def read_slide(score: NativeSongScore, start: float, end: float, fret: int,
+               points: Sequence[tuple[str, int, float | None]]) -> SlideReading:
+    """``slide_to``, ``slide_unpitched_to`` and ``slide_path`` from a slide as written.
+
+    Each point is its sign, ">" for a pitch the slide reaches or "~" for the
+    unpitched trail that may end it, its fret and its distance from the note's
+    start in the unit of the note's length, or None for an ending at the note's end.
+    A trail leaves the last timed point, or the note's own fret, when that point is
+    reached and moves towards its fret until the note ends.
+    """
+    if any(sign == "~" for sign, _, _ in points[:-1]):
+        raise ValueError("a slide has at most one ~ trail and it comes last; write timed "
+                         "> points before it, as >7@0.5~1")
+    if points[-1][0] != "~":
+        target, pitched = read_slide_path(
+            score, start, end, fret, [(target, offset) for _, target, offset in points])
+        return target, None, pitched
+    _, trail, trail_offset = points[-1]
+    if trail_offset is not None:
+        raise ValueError(f"~{trail} trails off until the note ends, so it takes no @; to hold "
+                         f"or move first, write >fret@beats points before it, as >{fret}@0.5~"
+                         f"{trail}")
+    if trail > MAX_FRET:
+        raise ValueError(f"~{trail} is above fret {MAX_FRET}")
+    path: list[tuple[float, int]] = []
+    for _, target, offset in points[:-1]:
+        if offset is None:
+            raise ValueError(f"before a ~ trail every > point needs @ and its beats after the "
+                             f"note's start, as >{target}@0.5~{trail}; >{target}~{trail} "
+                             "would be a pitched slide and a trail at once")
+        if target > MAX_FRET:
+            raise ValueError(f"a slide goes above fret {MAX_FRET}")
+        seconds = _seconds_after(score, start, offset)
+        at = round((seconds - start) / (end - start), TIME_DECIMALS)
+        if at >= 1 or end - seconds <= 0.0005:
+            raise ValueError(f"the last point before ~{trail} must come before the note ends, "
+                             "so the trail has time to move; give fewer beats than its length")
+        if at <= 0:
+            raise ValueError("a slide point lies outside its note; give beats after the "
+                             "note's start that are shorter than its length")
+        if path and at <= path[-1][0]:
+            raise ValueError("slide points must follow each other in time")
+        path.append((at, target))
+    if path and trail == path[-1][1]:
+        raise ValueError(f"~{trail} trails off from fret {trail}, where its last point already "
+                         "is; an unpitched ending must move up or down")
+    return None, trail, tuple(path)
 
 
 def read_slide_path(score: NativeSongScore, start: float, end: float, fret: int,
                     points: Sequence[tuple[int, float | None]],
                     ) -> tuple[int, tuple[tuple[float, int], ...]]:
-    """``slide_to`` and ``slide_path`` from a slide's points as written: a fret and its
-    distance from the note's start, in the unit of the note's length, or None for
-    the last point when it arrives at the note's end."""
+    """``slide_to`` and ``slide_path`` from a pitched slide's points as written: a fret
+    and its distance from the note's start, in the unit of the note's length, or None
+    for the last point when it arrives at the note's end."""
     path: list[tuple[float, int]] = []
     for index, (target, offset) in enumerate(points):
         last = index == len(points) - 1

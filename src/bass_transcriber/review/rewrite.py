@@ -32,7 +32,7 @@ from bass_transcriber.review.native import (
     NativeSongScore,
     label,
     notes_by_line,
-    read_slide_path,
+    read_slide,
     shown_timing,
     slide_text,
     token,
@@ -43,10 +43,9 @@ MAX_BAD_SHARE = 0.1
 _TOKEN = re.compile(
     r"(?P<legato>[hHpP])?(?P<start>-?\d+(?:\.\d+)?)@(?P<string>[A-Ga-g][b#]?-?\d?):"
     r"(?P<fret>\d+)/(?P<length>\d+(?:\.\d+)?)(?:\[(?P<marks>[A-Z]*)\])?"
-    r"(?P<slide>(?:>\d+(?:@\d+(?:\.\d+)?)?)+)?(?:~(?P<trail>\d+))?(?P<pinned>\*)?"
-    r"(?:#(?P<id>\S+))?"
+    r"(?P<slide>(?:[>~]\d+(?:@\d+(?:\.\d+)?)?)+)?(?P<pinned>\*)?(?:#(?P<id>\S+))?"
 )
-_SLIDE_POINT = re.compile(r">(\d+)(?:@(\d+(?:\.\d+)?))?")
+_SLIDE_POINT = re.compile(r"([>~])(\d+)(?:@(\d+(?:\.\d+)?))?")
 _LEGATO = {mark: name for name, mark in LEGATO_PREFIXES.items()}
 _LABEL = re.compile(r"(b-?\d+|beats\d+|s\d+)(?:\s+to\s+(b-?\d+|beats\d+|s\d+))?")
 _MARKS = {mark: name for name, mark in TECHNIQUE_MARKS.items()}
@@ -200,8 +199,7 @@ def _read_token(base: NativeSongScore, line: int, text: str, new_id: str) -> Sco
         raise ValueError(f"{text} is above fret {MAX_FRET}")
     start, end = _times(base, line, match["start"], match["length"], old)
     techniques = _techniques(text, match["marks"] or "", match["legato"], old)
-    trail = None if match["trail"] is None else int(match["trail"])
-    slide, path = _slide(base, text, match["slide"], fret, start, end, old)
+    slide, trail, path = _slide(base, text, match["slide"], fret, start, end, old)
     _check_slide(text, fret, slide, trail, old, bool(path))
     moved = old is None or (old.string, old.fret) != (string, fret)
     return ScoreNote(
@@ -212,20 +210,23 @@ def _read_token(base: NativeSongScore, line: int, text: str, new_id: str) -> Sco
 
 
 def _slide(base: NativeSongScore, text: str, written: str | None, fret: int, start: float,
-           end: float, old: ScoreNote | None) -> tuple[int | None, tuple[tuple[float, int], ...]]:
-    """A pitched slide's target and points; a slide that reads the same keeps its exact
-    points while its note keeps its time."""
+           end: float, old: ScoreNote | None,
+           ) -> tuple[int | None, int | None, tuple[tuple[float, int], ...]]:
+    """A slide's pitched target, unpitched target and points; a slide that reads the
+    same keeps its exact points while its note keeps its time, and its targets
+    always, including an imported note's two kinds at once."""
     if written is None:
-        return None, ()
-    if old is not None and (old.fret, old.start, old.end) == (fret, start, end) \
-            and slide_text(base, old) == written:
-        return old.slide_to, old.slide_path
-    points = [(int(target), float(at) if at else None)
-              for target, at in _SLIDE_POINT.findall(written)]
-    if len(points) == 1 and points[0][1] is None:
-        return points[0][0], ()
+        return None, None, ()
+    if old is not None and slide_text(base, old) == written and (
+            not old.slide_path or (old.fret, old.start, old.end) == (fret, start, end)):
+        return old.slide_to, old.slide_unpitched_to, old.slide_path
+    points = [(sign, int(target), float(at) if at else None)
+              for sign, target, at in _SLIDE_POINT.findall(written)]
+    if len(points) == 1 and points[0][2] is None:
+        sign, target, _ = points[0]
+        return (target, None, ()) if sign == ">" else (None, target, ())
     try:
-        return read_slide_path(base, start, end, fret, points)
+        return read_slide(base, start, end, fret, points)
     except ValueError as error:
         raise ValueError(f"{text}: {error}") from None
 
@@ -314,9 +315,9 @@ def _check_slide(text: str, fret: int, slide: int | None, trail: int | None,
     if slide is not None and trail is not None:
         raise ValueError(f"{text} slides twice")
     for target in (slide, trail):
-        # A slide with points may come back to where it started; its points travel.
-        if target is not None and (target > MAX_FRET or (target == fret and not (
-                has_path and target == slide))):
+        # A slide with points may come back to where it started; its points travel,
+        # and a trail after them moves away from the last one.
+        if target is not None and (target > MAX_FRET or (target == fret and not has_path)):
             raise ValueError(f"{text} needs another slide target from 0 to {MAX_FRET}")
 
 

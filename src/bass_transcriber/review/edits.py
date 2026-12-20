@@ -39,7 +39,7 @@ from bass_transcriber.native_score import (
     TECHNIQUES,
     NativeNote,
     legato_problem,
-    slide_travels,
+    slide_problem,
 )
 from bass_transcriber.review.score import ReviewScore, ScoreNote, pitch_name
 from bass_transcriber.tab.fingering import (
@@ -489,13 +489,18 @@ def _shaped(score: ReviewScore, edit: Edit, note: ScoreNote) -> ScoreNote:
         note = replace(note, slide_to=edit.slide_to, slide_unpitched_to=edit.slide_unpitched_to,
                        slide_path=())
     if edit.slide_path is not None:
-        if note.slide_to is None:
-            raise ValueError("slide_path needs slide_to, the fret where the slide ends")
+        if note.slide_to is None and note.slide_unpitched_to is None:
+            raise ValueError("slide_path needs slide_to, the fret where the slide ends, or "
+                             "slide_unpitched_to, the fret it trails off towards")
         note = replace(note, slide_path=_path_fractions(score, note, edit.slide_path))
-    if (target is not None or edit.slide_path is not None) and (
-            not slide_travels(note.fret, note.slide_to, note.slide_path)
-            or note.slide_unpitched_to == note.fret):
-        raise ValueError(f"the note already starts on fret {note.fret}; slide to another fret")
+    if target is not None or edit.slide_path is not None:
+        problem = slide_problem(note.fret, note.slide_to, note.slide_unpitched_to,
+                                note.slide_path)
+        if problem == "slides to the fret it starts on":
+            raise ValueError(f"the note already starts on fret {note.fret}; slide to another "
+                             "fret")
+        if problem:
+            raise ValueError(f"the slide {problem}")
     return note
 
 
@@ -596,13 +601,14 @@ def _label(score: ReviewScore, note: ScoreNote) -> str:
 def describe_shape(note: ScoreNote) -> str:
     """Techniques and slide in words, such as ``, slap, ghost, slide to 9``."""
     parts = [name.replace("_", "-") if name in LEGATO else name for name in note.techniques]
-    if note.slide_path:
-        via = ", ".join(f"{fret} at {at:.0%}" for at, fret in note.slide_path)
-        parts.append(f"slide via {via} to {note.slide_to}")
-    elif note.slide_to is not None:
-        parts.append(f"slide to {note.slide_to}")
+    via = ", ".join(f"{fret} at {at:.0%}" for at, fret in note.slide_path)
+    if note.slide_to is not None:
+        parts.append(f"slide via {via} to {note.slide_to}" if via
+                     else f"slide to {note.slide_to}")
     if note.slide_unpitched_to is not None:
-        parts.append(f"unpitched slide towards {note.slide_unpitched_to}")
+        parts.append(f"slide via {via}, then unpitched towards {note.slide_unpitched_to}" if via
+                     and note.slide_to is None
+                     else f"unpitched slide towards {note.slide_unpitched_to}")
     return "".join(f", {part}" for part in parts)
 
 

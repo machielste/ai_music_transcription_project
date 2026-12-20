@@ -547,6 +547,14 @@ The player can make a native copy for editing.
   `>7@0.25` arrives early, `>9@0.25>7@0.5` scoops up and back. Points are
   beats after the note's start in the text and shares of the note in the file,
   so they move with a retimed note. In edits they are `slide_path` with times.
+- An unpitched ending, `~1`, can follow timed points when the hand holds or
+  reaches a fret and then leaves it without landing: `1@E:7/1.5>7@0.5~1` holds
+  7 for half a beat, then trails down towards 1, and `>7@0.4>2@1~3` holds 7,
+  slides to 2, then trails up towards 3. The trail comes last, takes no `@`,
+  and moves away from the last point; that step sets its direction, and the
+  player shows an arrow, not a target fret. In edits it is `slide_path` with
+  `slide_unpitched_to`. `>7~1`, `~1@0.5` and a trail back to its last point's
+  fret are refused with a reason.
 - `python -m bass_transcriber.review export "Song.basstab" --version 2 --output
   "Song v2.basstab"` saves a version as a project of its own.
 - `import` packages a chart that the Tab Player decoded, such as a Rocksmith

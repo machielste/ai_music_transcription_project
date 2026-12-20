@@ -187,6 +187,25 @@ Limits of this first version:
   them are still written as version 1. Rocksmith hammer-on and pull-off flags
   are not imported, and GP5, MIDI and ToneLib output never carry them.
 
+### Timed points before an unpitched ending
+
+The first live pass with this notation, ALL IS VANITY D on 2026-12-20, wrote
+eight unpitched endings after timed points, such as E7 `>7@0.4333~1`. Precheck
+refused 7 of 43 lines, because a ~ ending could not follow points, so Astra
+turned every ~ into > and published definite target frets instead. Since the
+same day, a slide may hold or reach frets at timed points and then trail off
+(`>7@0.375>2@1.0333~3`); the file keeps the points with `slide_unpitched_to`
+in version 2, and the player draws an arrow in the direction of the last step.
+Offline, the eight endings rebuilt from the saved score pass the precheck, keep
+their points through publishing and export, and read back unchanged. The
+published D version still has the > endings; nothing was re-run.
+
+- Projects with such notes need the current player. Players from the first
+  version 2 commit refuse them with "needs a slide_to".
+- The trail is drawn straight from its last point to its target fret, so the
+  arrow shows a direction and an approximate extent, as before. A hammer-on or
+  pull-off cannot leave a note that trails off, since it ends without a pitch.
+
 ## Astra listening helper verified on one live excerpt
 
 On 2026-12-20, Codex CLI 0.179.0 delivered all 13 audio parts from eight

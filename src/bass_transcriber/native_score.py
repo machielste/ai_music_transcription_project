@@ -190,14 +190,12 @@ def check_new_notes(notes: Sequence[NativeNote]) -> None:
             raise ValueError(f"{where} is above fret {MAX_NEW_FRET}")
         if {"slap", "pop"} <= set(note.techniques):
             raise ValueError(f"{where} cannot be both slapped and popped")
-        if note.slide_to is not None and note.slide_unpitched_to is not None:
-            raise ValueError(f"{where} needs one kind of slide, not two")
         if max((note.slide_to or 0, note.slide_unpitched_to or 0,
                 *(fret for _, fret in note.slide_path))) > MAX_NEW_FRET:
             raise ValueError(f"{where} slides above fret {MAX_NEW_FRET}")
-        if not slide_travels(note.fret, note.slide_to, note.slide_path) \
-                or note.fret == note.slide_unpitched_to:
-            raise ValueError(f"{where} slides to the fret it starts on")
+        if problem := slide_problem(note.fret, note.slide_to, note.slide_unpitched_to,
+                                    note.slide_path):
+            raise ValueError(f"{where} {problem}")
         previous = last_on_string.get(note.string)
         if previous is not None and note.time < previous.end:
             raise ValueError(f"{where} overlaps note {previous.id} on the same string")
@@ -209,6 +207,37 @@ def check_new_notes(notes: Sequence[NativeNote]) -> None:
 def slide_travels(fret: int, slide_to: int | None, path: Sequence[tuple[float, int]]) -> bool:
     """Whether a pitched slide, if there is one, goes anywhere at all."""
     return slide_to is None or any(point != fret for point in (slide_to, *(f for _, f in path)))
+
+
+def trail_start(fret: int, path: Sequence[tuple[float, int]]) -> int:
+    """The fret an unpitched ending leaves: its last slide point, else the note's fret.
+
+    Its direction is the step from here to ``slide_unpitched_to``, whatever
+    the points did before.
+    """
+    return path[-1][1] if path else fret
+
+
+def slide_problem(fret: int, slide_to: int | None, unpitched: int | None,
+                  path: Sequence[tuple[float, int]]) -> str:
+    """Why a note's slide is not one this project writes; empty when it is sound.
+
+    A pitched slide must go somewhere, though with points it may end where it
+    started. An unpitched ending, with or without timed points before it, must
+    move away from the fret it leaves.
+    """
+    if slide_to is not None and unpitched is not None:
+        return "needs one kind of slide, not two"
+    if path and slide_to is None and unpitched is None:
+        return "has slide points but no slide target"
+    if not slide_travels(fret, slide_to, path):
+        return "slides to the fret it starts on"
+    if unpitched is not None and unpitched == trail_start(fret, path):
+        if not path:
+            return "slides to the fret it starts on"
+        return (f"trails off towards fret {unpitched}, where its last slide point already "
+                "is; an unpitched ending must move up or down")
+    return ""
 
 
 def landing_fret(note: NativeNote) -> int | None:
@@ -302,8 +331,8 @@ def _slide_path(raw: dict[str, Any], note_id: str) -> tuple[tuple[float, int], .
     what = f"note {note_id} slide_path"
     if not isinstance(value, list) or len(value) > MAX_SLIDE_POINTS:
         raise ValueError(f"{what} must be an array of at most {MAX_SLIDE_POINTS} points")
-    if raw.get("slide_to") is None:
-        raise ValueError(f"{what} needs a slide_to, where the slide ends")
+    if raw.get("slide_to") is None and raw.get("slide_unpitched_to") is None:
+        raise ValueError(f"{what} needs a slide_to or slide_unpitched_to, where the slide ends")
     points: list[tuple[float, int]] = []
     for point in value:
         if not isinstance(point, dict):

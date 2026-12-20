@@ -88,8 +88,9 @@ NATIVE_EDIT_FIELDS: Document = {
         "type": ["array", "null"],
         "items": {"type": "object", "properties": {"at": _POSITION, "fret": {"type": "integer"}},
                   "required": ["at", "fret"]},
-        "description": ("Points a pitched slide passes before slide_to, in time order, inside "
-                        "the note; [] removes them, null keeps them"),
+        "description": ("Points a slide passes before slide_to, or before it trails off "
+                        "towards slide_unpitched_to, in time order, inside the note; [] "
+                        "removes them, null keeps them"),
     },
 }
 

@@ -23,7 +23,7 @@ from bass_transcriber.native_score import NativeBeat, NativeNote, NativeScore, s
 RATE = 44100
 TUNING = (23, 28, 33, 38, 43)
 B, E, A, D, G = range(5)
-BARS = 24
+BARS = 26
 BEAT_SECONDS = 0.6
 LEAD_IN = 0.8
 
@@ -96,7 +96,16 @@ SECTIONS: list[tuple[int, str, list[Cue]]] = [
         (22, 0, 8, D, 7, {"slide_to": 7, "slide_path": ((0.25, 9), (0.5, 7))}),
         (22, 8, 8, D, 5, {"slide_to": 9, "slide_path": ((0.25, 7), (0.6, 7))}),
     ]),
-    (23, "Last note, on the low B string", [(23, 0, 14, B, 5, PLAIN)]),
+    (23, "Hold, then trail off with an arrow and no target fret: A7 down, then D5 up", [
+        (23, 0, 8, A, 7, {"slide_unpitched_to": 2, "slide_path": ((0.4, 7),)}),
+        (23, 8, 8, D, 5, {"slide_unpitched_to": 10, "slide_path": ((0.4, 5),)}),
+    ]),
+    (24, "E7 held, slid down to 2, then trailing up; a hammer-on to A7 held, then trailing down", [
+        (24, 0, 10, E, 7, {"slide_unpitched_to": 4, "slide_path": ((0.25, 7), (0.6, 2))}),
+        (24, 10, 2, A, 5, PLAIN),
+        (24, 12, 4, A, 7, {**HAMMER, "slide_unpitched_to": 3, "slide_path": ((0.5, 7),)}),
+    ]),
+    (25, "Last note, on the low B string", [(25, 0, 14, B, 5, PLAIN)]),
 ]
 
 

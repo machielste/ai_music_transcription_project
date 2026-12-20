@@ -57,6 +57,14 @@ uses the oldest version that holds its score, so a project without them stays
 version 1 and older players still open it. Readers of version 2 read both. A
 version 1 file that uses any of the three is refused.
 
+Points before an unpitched slide (`slide_path` with `slide_unpitched_to`) were
+added to version 2 on 20 December 2026, before version 2 was merged or released,
+so they did not get a version of their own. The first version 2 readers, at
+transcriber 0e026fe and player 4ea10e0 on the `native-legato-slide-paths`
+branches, refuse such a note with their "needs a slide_to" message. Projects
+written with those readers stay readable, since every rule they followed still
+holds.
+
 An exported draft has `kind: "transcription"` and records the SHA-256 of the
 draft and the audio, the fingering profile, the beat detector, the onset delay
 that was corrected, and `timing`, explained below. It holds no file paths.
@@ -71,12 +79,15 @@ that was corrected, and `timing`, explained below. It holds no file paths.
     {"id": "n2", "time": 1.004, "end": 1.5, "string": 2, "fret": 5, "slide_to": 9},
     {"id": "n3", "time": 1.5, "end": 1.6, "string": 2, "fret": 7, "techniques": ["pull_off"]},
     {"id": "n4", "time": 1.6, "end": 2.2, "string": 2, "fret": 7, "slide_to": 7,
-     "slide_path": [{"at": 0.25, "fret": 9}, {"at": 0.5, "fret": 7}]}
+     "slide_path": [{"at": 0.25, "fret": 9}, {"at": 0.5, "fret": 7}]},
+    {"id": "n5", "time": 2.2, "end": 3.0, "string": 2, "fret": 7, "slide_unpitched_to": 1,
+     "slide_path": [{"at": 0.4, "fret": 7}]}
   ]
 }
 ```
 
-The last two notes need version 2.
+The last three notes need version 2. The last one holds fret 7 for 0.32 s, then
+trails off down towards fret 1.
 
 **Beats** increase strictly in time and `bar` marks downbeats. The list may be
 empty, unevenly spaced, or shorter than the song. The player uses it to draw
@@ -107,17 +118,24 @@ stored times.
   always the latest earlier note on that string.
 - `slide_to` and `slide_unpitched_to` are target frets, reached at `end`. Zero is
   a valid target. If an imported note has both, `slide_to` sets the path.
-- `slide_path` (version 2) shapes a pitched slide. It lists up to 16 points
+- `slide_path` (version 2) shapes a slide. It lists up to 16 points
   `{"at": fraction, "fret": fret}` that the slide passes on its way to
   `slide_to`. `at` is a share of the note's duration, strictly between 0 and 1
   and increasing. The fret moves in straight lines from `fret` at `time`
   through each point to `slide_to` at `end`, so two points on one fret hold it.
   A slide that waits starts with a point on its own fret, one that arrives
   early ends with a point on `slide_to`, and a scoop may return to its starting
-  fret. It is still one attack. `slide_path` needs `slide_to`; it is not used
-  with an unpitched slide. Because the points are shares, they keep their place
-  when a note is retimed. Without `slide_path`, a slide moves evenly from
+  fret. It is still one attack. Because the points are shares, they keep their
+  place when a note is retimed. Without `slide_path`, a slide moves evenly from
   `time` to `end`, as before.
+- With `slide_unpitched_to` instead, the points are pitched, as above, and the
+  slide trails off after the last one: from that point's fret towards
+  `slide_unpitched_to`, which it reaches at `end` only as a direction and an
+  approximate extent, not as a pitch. The direction is that last step alone, so
+  a slide from 7 down to 2 that trails off towards 3 trails upwards. Without
+  points, an unpitched slide trails off from `time`, as in version 1.
+  `slide_path` needs `slide_to` or `slide_unpitched_to`. Like any unpitched
+  slide, the note has no pitch for a hammer-on or pull-off to leave.
 - For no techniques, omit `techniques` or use `[]`. Both readers reject
   `"techniques": null`. A missing slide target or a `null` target means no
   slide of that kind. A present target must be an integer fret. A missing,
@@ -127,8 +145,9 @@ The writer orders notes by time, string, fret and id. Readers accept any order.
 
 Notes that this project creates follow stricter rules, so a mistake fails at
 export: frets 0 to 24, a positive duration, not both slap and pop, one kind of
-slide that goes somewhere (a slide with points may end on its starting fret),
-and no overlap on one string. A hammer-on or pull-off needs a source with a
+slide that goes somewhere (a pitched slide with points may end on its starting
+fret, and an unpitched ending moves away from the fret it leaves), and no
+overlap on one string. A hammer-on or pull-off needs a source with a
 pitch, not a ghost note, a harmonic or an unpitched slide, that started earlier
 and ended at most 0.1 s before it. A hammer-on ends above the source's last
 fret (its `slide_to`, if it slides) and a pull-off below it, open strings
