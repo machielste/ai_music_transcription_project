@@ -30,7 +30,7 @@ from functools import partial
 from pathlib import Path
 from typing import cast
 
-from bass_transcriber.review import astra, cover
+from bass_transcriber.review import astra, cover, precheck
 from bass_transcriber.review.agent import (
     describe_bass,
     describe_timing,
@@ -304,6 +304,8 @@ def _astra(session: NativeSession, score: NativeSongScore, base_version: int, re
             _write_folder(session, score, base_version, request, guidance, job.folder,
                           copy_media=True, video=video)
             astra.stage_listener(job.folder)
+            # The same score, id prefix and rules that _publish will use, for Astra's check.
+            precheck.write_snapshot(job.folder, score, base_version, new_id_prefix(session))
             instructions = astra.task(sys.executable, stem, cover_name(video) if video else None)
             (job.folder / "task.txt").write_text(instructions, encoding="utf-8")
             job.report("Asking Astra to go through the whole song")
@@ -402,9 +404,9 @@ def _publish(session: NativeSession, job: ActiveJob, score: NativeSongScore, bas
     if not lines:  # A pass may find nothing to change; that is an answer too.
         return job.finish({"state": "no_changes", "version": None, "summary": summary, **account})
     job.report("Checking the rewritten score")
-    prefix = f"v{max(session.version_numbers()) + 1}-"
     try:
-        rewrite = read_rewrite(score, lines, new_id_prefix=prefix, complete=complete)
+        rewrite = read_rewrite(score, lines, new_id_prefix=new_id_prefix(session),
+                               complete=complete)
     except RewriteError as error:
         write_json(job.folder / "problems.json", {"error": str(error),
                                                   "problems": list(error.problems)})
@@ -422,6 +424,11 @@ def _publish(session: NativeSession, job: ActiveJob, score: NativeSongScore, bas
     return job.finish({"state": "done", "version": version["number"], "summary": summary,
                        "changes": len(rewrite.changes), "own_changes": len(rewrite.changes),
                        **count_changes(rewrite), **account})
+
+
+def new_id_prefix(session: NativeSession) -> str:
+    """What notes new in the next version are called: v3-1, v3-2 and so on."""
+    return f"v{max(session.version_numbers()) + 1}-"
 
 
 def count_changes(rewrite: Rewrite) -> Document:

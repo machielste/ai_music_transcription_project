@@ -56,6 +56,19 @@ class Rewrite:
     rejected: tuple[str, ...]  # Lines that could not be read; those bars are unchanged.
     protected: tuple[str, ...]  # Player-requested notes that were put back.
     trimmed: tuple[str, ...]  # Sustains that ended at the next note on their string.
+    # The same, apart: clashes (also in ``rejected``) and each trim's seconds.
+    clashes: tuple[str, ...] = ()
+    trims: tuple[Trim, ...] = ()
+
+
+@dataclass(frozen=True)
+class Trim:
+    """A sustain the reader ended at the next attack on its string."""
+
+    note: str
+    next_note: str
+    start: float  # Of the shortened note.
+    seconds: float  # How much was cut off.
 
 
 def read_rewrite(base: NativeSongScore, lines: Iterable[str], *, new_id_prefix: str,
@@ -98,8 +111,9 @@ def read_rewrite(base: NativeSongScore, lines: Iterable[str], *, new_id_prefix: 
                     added += 1
                 ids.append(note.id)
                 notes.append(note)
-            if len(set(ids)) < len(ids) or mentioned & set(ids):
-                raise ValueError("a note id appears twice")
+            if twice := sorted({i for i in ids if ids.count(i) > 1} | (mentioned & set(ids))):
+                raise ValueError(f"a note id appears twice: {' '.join('#' + i for i in twice)}; "
+                                 "a moved note leaves its old bar")
         except ValueError as error:
             rejected.append(f"{text[:80]}: {error}")
             continue
@@ -122,12 +136,14 @@ def read_rewrite(base: NativeSongScore, lines: Iterable[str], *, new_id_prefix: 
     candidate, protected = _protect(base, candidate)
     if not candidate:
         raise RewriteError("the rewrite would leave no notes")
-    candidate, trimmed, clashes = _one_note_per_string(base, candidate)
+    candidate, trims, clashes = _one_note_per_string(base, candidate)
     score = base.with_notes(sorted(candidate, key=lambda n: (n.start, n.pitch, n.string, n.id)))
     score.check_revision(base)
     origins = {note.id: "own" for note in (*base.notes, *score.notes)}
     return Rewrite(score, _changes(base, score, origins, []),  # type: ignore[arg-type]
-                   tuple(rejected + clashes), tuple(protected), tuple(trimmed))
+                   tuple(rejected + clashes), tuple(protected),
+                   tuple(f"{trim.note} ends at {trim.next_note}" for trim in trims),
+                   tuple(clashes), tuple(trims))
 
 
 def _split(base: NativeSongScore, text: str) -> tuple[int, int, str]:
@@ -190,7 +206,7 @@ def _times(base: NativeSongScore, line: int, shown_start: str, shown_length: str
     else:
         start = _start_seconds(base, line, shown_start)
         if base.bar_of(start) != line:
-            raise ValueError(f"beat {shown_start} lies outside this bar")
+            raise ValueError(_outside(base, line, shown_start, start))
     if same_length and old is not None:
         end = old.end if same_start else round(start + old.end - old.start, TIME_DECIMALS)
     elif base.grid.has_beats:
@@ -203,6 +219,21 @@ def _times(base: NativeSongScore, line: int, shown_start: str, shown_length: str
     if start > base.duration_seconds:
         raise ValueError("this is after the end of the recording")
     return start, end
+
+
+def _outside(base: NativeSongScore, line: int, shown: str, start: float) -> str:
+    """Why an attack is not in the bar that names it, with the bar's span and where it fell."""
+    first, after = base.bar_start_seconds(line), base.bar_start_seconds(line + 1)
+    grid = base.grid
+    if grid.has_bars:
+        beats = grid.bar_start(line + 1) - grid.bar_start(line)
+        span = (f"{label(base, line)} has {beats} beat{'s' * (beats != 1)}, so its attacks "
+                f"are from 1 to below {beats + 1}")
+    else:
+        span = f"{label(base, line)} covers"
+    return (f"beat {shown} lies outside this bar: {span} ({first:.3f}-{after:.3f} s, the next "
+            f"line starts at {after:.3f} s); {shown} falls at {start:.3f} s, "
+            f"{base.position(start)}")
 
 
 def _start_seconds(base: NativeSongScore, line: int, beat: str) -> float:
@@ -261,11 +292,11 @@ def _protect(base: NativeSongScore, candidate: list[ScoreNote],
 
 
 def _one_note_per_string(base: NativeSongScore, notes: list[ScoreNote],
-                         ) -> tuple[list[ScoreNote], list[str], list[str]]:
+                         ) -> tuple[list[ScoreNote], list[Trim], list[str]]:
     """End a sustain at the next attack on its string, unless the original overlapped there."""
     known = {note.id: note for note in base.notes}
     result: list[ScoreNote] = []
-    trimmed: list[str] = []
+    trimmed: list[Trim] = []
     clashes: list[str] = []
     for string in {note.string for note in notes}:
         held: ScoreNote | None = None
@@ -278,7 +309,7 @@ def _one_note_per_string(base: NativeSongScore, notes: list[ScoreNote],
                         clashes.append(f"{note.id} and {held.id} start together on one string at "
                                        f"{base.position(note.start)}; kept {held.id}")
                         continue
-                    trimmed.append(f"{held.id} ends at {note.id}")
+                    trimmed.append(Trim(held.id, note.id, held.start, held.end - note.start))
                     held = replace(held, end=note.start)
                 result.append(held)
             held = note

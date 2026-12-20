@@ -17,6 +17,9 @@ also gets ``listen.js``, an optional helper for the code tool that cuts, checks
 and labels excerpts with FFmpeg before handing them to ``audio()``. Its log in
 ``work/listen-log.jsonl`` records what it was asked for and handed over; only
 the session file shows what actually reached the model.
+
+The job also gets ``check-base.json``, so that Astra can check its edited score with
+the reader that publishes it before finishing (:mod:`bass_transcriber.review.precheck`).
 """
 
 from __future__ import annotations
@@ -73,6 +76,19 @@ to spawn Python child process"), and it then ran as a command with sandbox_permi
 "require_escalated" and a short justification, which the automatic reviewer decides. Do not \
 retry a refused command unchanged.
 
+After editing score.txt, check it with the reader that will publish it. In PowerShell:
+
+  {check}
+
+It reads score.txt, report.json if present, and check-base.json, an exact copy of the starting \
+score (leave it unchanged), and changes nothing. It prints CHECK OK, CHECK NOT CLEAN or CHECK \
+FAILED. NOT CLEAN means some edited lines would be dropped and those bars would keep their \
+current notes; FAILED means nothing would be published. It names each bar and what is wrong; \
+for a beat outside its bar it gives the bar's span. Repair those lines and run it again. It runs \
+{python}, so it needs the same approval as your other commands with it. Recheck at most three \
+times, then list anything still unresolved under "uncertain" in report.json. Do not delete notes \
+you hear just to make the check pass.
+
 Everything you hear stays in your context for the rest of the session. Keep your total listening \
 under about ten minutes of audio, or the session fails; spend it where it matters most. Command \
 output over about 1 MB is cut off, so clips of your own much longer than 20 seconds can break.
@@ -120,8 +136,15 @@ def task(python: str, stem: bool, cover: str | None = None) -> str:
     """The instructions for a pass; ``cover`` names a video copied into its folder."""
     media = "both mix.flac and bass.wav" if stem else "mix.flac"
     example = LISTEN_EXAMPLE + (LISTEN_STEM_EXAMPLE if stem else "")
-    text = ASTRA_TASK.format(python=python, media=media, example=example)
+    text = ASTRA_TASK.format(python=python, media=media, example=example,
+                             check=check_command(python))
     return text + COVER_TASK.format(cover=cover) if cover else text
+
+
+def check_command(python: str) -> str:
+    """The PowerShell command that checks a pass's score; see :mod:`precheck`."""
+    quoted = python.replace("'", "''")
+    return f"& '{quoted}' -I -B -m bass_transcriber.review.precheck"
 
 
 def stage_listener(folder: Path) -> None:

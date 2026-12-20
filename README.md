@@ -632,6 +632,31 @@ be retried unchanged. `tests/test_listen.py` runs the helper with real FFmpeg
 and stand-ins for code mode. A [live excerpt test](KNOWN_ISSUES.md#astra-listening-helper-verified-on-one-live-excerpt)
 also verified delivery of normal and slowed clips in Codex CLI 0.179.0.
 
+**Astra's score check.** Each Astra job also gets `check-base.json`, an exact copy
+of the starting score: every note with its ID, full-precision times and
+player-requested mark, the beats and tuning, and the prefix for new note IDs. It
+is written from the score in memory and names no paths. The task asks Astra to
+run, in the job folder,
+
+```powershell
+& '<transcriber python>' -I -B -m bass_transcriber.review.precheck
+```
+
+after editing, repair what it reports and check again, at most three times.
+Anything left goes under `uncertain`. The command reads `score.txt` with the same
+`read_rewrite(..., complete=True)` call that publishing makes. It writes nothing,
+takes no lock and never publishes. It prints `CHECK OK` (exit 0), `CHECK NOT CLEAN`
+(exit 1: rejected lines or same-string clashes, whose edits would be lost) or
+`CHECK FAILED` (exit 2: nothing would be published, for example a missing bar or an
+unreadable `report.json`). Rejected lines show their first problem only. A beat
+outside its bar reports the bar's beats, its span in seconds and where the
+attack would fall. Restored player-requested notes are listed separately, and
+sustains cut by 30 ms or more are advisory. The last line summarizes the changes
+that would apply. Publishing still reads the score itself and remains the
+authority. The command uses the venv's Python, so it takes the same reviewed
+escalation as Astra's other Python commands. Run it yourself on a job folder
+with `.venv\Scripts\python.exe -I -B -m bass_transcriber.review.precheck "<job folder>"`.
+
 **Inspect or prepare inputs.** `overhaul inputs "Song.basstab"` lists agents,
 detected executables and inputs. It cannot verify sign-in. Omit the project
 to see the options for a new transcription.
@@ -697,7 +722,9 @@ An unreadable line normally retains the old bar and appears in
 `rejected_lines`. One unreadable line is tolerated. With two or more, the
 reader rejects the rewrite if over 10% of submitted lines are unreadable. It also
 restores pinned notes, resolves same-string conflicts and can shorten a
-sustain at the next attack. See [known exceptions](KNOWN_ISSUES.md).
+sustain at the next attack. A rejected attack outside its bar names the bar's
+span and where the attack fell. Astra can see all of this before it finishes
+(see Astra's score check). See [known exceptions](KNOWN_ISSUES.md).
 
 Overhaul instructions are separate from comment instructions. Use
 `guidance --mode overhaul show|set|reset` with the review CLI.

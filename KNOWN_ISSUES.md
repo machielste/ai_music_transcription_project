@@ -114,6 +114,24 @@ put a collision message in `rejected_lines`. The player describes every
 entry there as an unchanged bar. The engine tracks trimmed sustains during
 validation but omits the trim reasons from the published report.
 
+Since 2026-12-20 an Astra pass can run `bass_transcriber.review.precheck` on
+its own score before finishing. It lists rejected lines, clashes, restored
+notes and material trims separately. Publishing behaves as before.
+
+## Astra's score check verified offline only
+
+**Status: open. Verified offline on 2026-12-20.**
+
+The check repeats ALL IS VANITY's lost edits in bars 118 and 125 with
+synthetic one-beat bars. Before and after repair it agrees with the real
+publication of a staged job with a mocked Astra, run as the same isolated
+`-I -B` command. A read-only replay of the saved whole-song answer reported
+exactly those two lines, and the excerpt answer passed. Both matched their
+published notes. No live run has used it. Whether Astra runs it unprompted,
+gets the uv launcher approved for it and repairs within three rechecks needs a
+separately approved live test. Prepared folders and Claude passes are unchanged:
+Claude already has `check_lines`.
+
 Separately, `review transcribe` returns the draft's `warnings` in the final
 JSON. The player's `tabplayer/review.py` drops them in `_outcome`. Check the
 run's `*.bass.debug.json` for pitches excluded by tuning and pruned chords.

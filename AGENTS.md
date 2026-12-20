@@ -138,6 +138,7 @@ should cover `tests/test_tonelib.py`. Changes to the `.basstab` format need
 `tests/fixtures/basstab_contract.json`. For native review and first-pass changes,
 cover `tests/test_native_review.py`, `tests/test_whole_song.py`,
 `tests/test_astra.py` and `tests/test_pipeline.py` as applicable. Astra's
+score check `review/precheck.py` has `tests/test_precheck.py`. Astra's
 listening helper `review/listen.js` has `tests/test_listen.py`, which runs it in
 Node with real PowerShell and FFmpeg and stand-ins for Codex's tools. Shared and
 ToneLib review behavior also has coverage in `tests/test_review.py`.
