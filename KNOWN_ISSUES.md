@@ -118,26 +118,19 @@ Separately, `review transcribe` returns the draft's `warnings` in the final
 JSON. The player's `tabplayer/review.py` drops them in `_outcome`. Check the
 run's `*.bass.debug.json` for pitches excluded by tuning and pruned chords.
 
-## Astra's listening helper has not run in a live Codex session
+## Astra listening helper verified on one live excerpt
 
-**Status: open. Added 2026-12-20; offline tests only.**
+On 2026-12-20, Codex CLI 0.179.0 delivered all 13 audio parts from eight
+`review/listen.js` calls on an isolated 40.74 s excerpt of ALL IS VANITY.
+The session WAVs matched an independent FFmpeg render sample for sample,
+including a 12 s part, multi-part requests and both half-speed modes.
+The helper's PowerShell and FFmpeg path worked without escalation. The
+separate Python analysis still hit a uv launcher permission error before
+succeeding through automatic approval review.
 
-`review/listen.js` follows the code-mode tool declarations recorded in the
-19 December sessions: `tools.exec_command` with `login`, `max_output_tokens`
-and `yield_time_ms`, `write_stdin`, `store`/`load` and `audio()` with a WAV
-`AudioContent`. `tests/test_listen.py` runs it with Windows PowerShell 5.1 and
-FFmpeg 6.0. Still unverified, and needing an approved run:
-
-- that Codex's sandbox lets the helper's PowerShell and FFmpeg commands run
-  without escalation, as the hand-written FFmpeg route did on 19 December;
-- that `audio()` accepts its 24 kHz mono 16-bit clips of up to 12 seconds
-  (about 0.77 MB of base64; the largest seen delivered was about 0.85 MB);
-- that `max_output_tokens: 400000` leaves the 800,000-character pieces whole.
-  A truncated piece is refused, not sent;
-- behaviour under PowerShell 7 if that becomes the default shell.
-
-Whether its clips change Astra's musical results is a separate question for
-the comparison in the workspace's `ASTRA_FRICTION_MAP.md`.
+The trial specifically requested the helper. Voluntary use, PowerShell 7,
+whole-song efficiency and any musical benefit remain unverified. Keep
+`tests/test_listen.py` offline and obtain approval before any further live run.
 
 ## Missing five-string choices in the Explorer menu (resolved)
 

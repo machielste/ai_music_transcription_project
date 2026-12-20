@@ -629,7 +629,8 @@ the Codex session, confirms delivery to the model. The task also states that
 the sandbox refused the venv's uv Python launcher in every earlier pass.
 Such a command needs Codex's reviewed `require_escalated` path and must not
 be retried unchanged. `tests/test_listen.py` runs the helper with real FFmpeg
-and stand-ins for code mode. A live Codex run has not yet tested it.
+and stand-ins for code mode. A [live excerpt test](KNOWN_ISSUES.md#astra-listening-helper-verified-on-one-live-excerpt)
+also verified delivery of normal and slowed clips in Codex CLI 0.179.0.
 
 **Inspect or prepare inputs.** `overhaul inputs "Song.basstab"` lists agents,
 detected executables and inputs. It cannot verify sign-in. Omit the project
