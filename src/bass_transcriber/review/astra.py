@@ -20,6 +20,8 @@ the session file shows what actually reached the model.
 
 The job also gets ``check-base.json``, so that Astra can check its edited score with
 the reader that publishes it before finishing (:mod:`bass_transcriber.review.precheck`).
+The same snapshot answers optional, read-only timing lookups
+(:mod:`bass_transcriber.review.timeline`).
 """
 
 from __future__ import annotations
@@ -75,6 +77,21 @@ measure the files your own way.
 to spawn Python child process"), and it then ran as a command with sandbox_permissions \
 "require_escalated" and a short justification, which the automatic reviewer decides. Do not \
 retry a refused command unchanged.
+
+For exact timing arithmetic you can ask the score's own beat grid instead of counting bars \
+yourself. Optional and read-only; several queries fit in one command, which needs the same \
+approval as other {python} commands. In PowerShell:
+
+  {timeline}
+
+"at" converts recording seconds (or m:ss) to bar:beat and back, "span" gives seconds and beats \
+between two points across short or uneven bars, "notes" lists the existing notes attacked from \
+the first time up to the second with ids, exact times, string:fret, marks and pitch, plus those \
+still ringing, and "near" the notes around a time. "beat N" counts beats continuously across \
+bars from the first beat marker; a /length in score.txt is a difference of these. Lookups show \
+the starting score, not your edits; --help explains the rest. From Python: from \
+bass_transcriber.review.timeline import Timeline. Detected beats and bar lines are fixed \
+coordinates for writing positions, not proof of what is played.
 
 After editing score.txt, check it with the reader that will publish it. In PowerShell:
 
@@ -137,7 +154,7 @@ def task(python: str, stem: bool, cover: str | None = None) -> str:
     media = "both mix.flac and bass.wav" if stem else "mix.flac"
     example = LISTEN_EXAMPLE + (LISTEN_STEM_EXAMPLE if stem else "")
     text = ASTRA_TASK.format(python=python, media=media, example=example,
-                             check=check_command(python))
+                             check=check_command(python), timeline=timeline_command(python))
     return text + COVER_TASK.format(cover=cover) if cover else text
 
 
@@ -145,6 +162,15 @@ def check_command(python: str) -> str:
     """The PowerShell command that checks a pass's score; see :mod:`precheck`."""
     quoted = python.replace("'", "''")
     return f"& '{quoted}' -I -B -m bass_transcriber.review.precheck"
+
+
+TIMELINE_EXAMPLE = "at 92.5 b12:2.5 span 90 92.5 notes 90 94 near 91.2"
+
+
+def timeline_command(python: str) -> str:
+    """A PowerShell example of the read-only timeline lookups; see :mod:`timeline`."""
+    quoted = python.replace("'", "''")
+    return f"& '{quoted}' -I -B -m bass_transcriber.review.timeline {TIMELINE_EXAMPLE}"
 
 
 def stage_listener(folder: Path) -> None:

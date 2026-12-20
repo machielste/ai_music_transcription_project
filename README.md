@@ -657,6 +657,50 @@ authority. The command uses the venv's Python, so it takes the same reviewed
 escalation as Astra's other Python commands. Run it yourself on a job folder
 with `.venv\Scripts\python.exe -I -B -m bass_transcriber.review.precheck "<job folder>"`.
 
+**Astra's timeline lookups.** `review/timeline.py` answers timing questions from
+the same `check-base.json` with the score's own beat grid (`BeatGrid` in
+`review/native.py`), so Astra need not count beats across short or uneven bars
+itself. It is optional and read-only: it never reads `score.txt`, writes
+nothing, takes no lock and calls nothing. The task shows one example; several
+queries fit in one command:
+
+```powershell
+& '<transcriber python>' -I -B -m bass_transcriber.review.timeline at 243.25 b118:2.28 span 242.54 243.25 notes 242.5 244 near 243.25 bars 117 120
+```
+
+- `at POINT ...`: where each point falls, in seconds, `bN:beat` and continuous
+  beat (`position_at` and `time_at` in Python).
+- `span A B [C D ...]`: seconds and beats between two points, and the bar lines
+  crossed (`duration_between`).
+- `notes A B`: notes attacked from A up to, not including, B, plus notes attacked
+  earlier and still ringing at A (`notes_between`). Each row repeats the bar label
+  and token from `score.txt`, then exact start and end, continuous beats and pitch.
+  At most 40 attacks per query, never splitting attacks that start together;
+  a `TRUNCATED` line gives the query for the rest.
+- `near T ...`: notes sounding at T and the attacks at the two nearest times
+  on each side, with offsets in milliseconds.
+- `bars A [B]`: up to 32 bars, each with its continuous beats and every beat's
+  start to the microsecond.
+
+A point is seconds (`243.25`, `243.25s`, `4:03.25`), a bar position
+(`b119:1.28`) or a continuous beat (`beat414.28`). Seconds are recording time,
+printed to the microsecond. Beat 1 of the continuous count is the first beat
+marker; time runs evenly between markers and continues at the first or last
+beat's length outside them, as in the score. A `/length` in `score.txt` is a
+difference of continuous beats. The `bN:beat` spelling rounds the beat to three
+decimals as `score.txt` does, so a time within 0.0005 beats before a bar line
+names beat 1 of the next bar. `at bN:x` gives the exact time. When the
+whole-song reader would place a new attack written there on an existing attack
+or beat marker within 5 ms, or refuse it, the line says so. A position past the
+end of its bar is reported as `OUTSIDE`, with the bar's span and where the time
+really falls; it is never moved into the bar. In ALL IS VANITY, one-beat bar 118
+runs from 242.540 to 243.160 s, so `b118:2.28` is outside and means 243.2496 s,
+`b119:1.28`. From 242.540 to 243.250 s is 1.28125 beats. Lookups describe the
+starting score, not Astra's edits, and the precheck remains the authority on
+what would publish. Prepared folders have no snapshot. `from
+bass_transcriber.review.timeline import Timeline` gives the same answers in
+Python. `Timeline.load(folder)` reads a job folder.
+
 **Inspect or prepare inputs.** `overhaul inputs "Song.basstab"` lists agents,
 detected executables and inputs. It cannot verify sign-in. Omit the project
 to see the options for a new transcription.

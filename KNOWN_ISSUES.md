@@ -136,6 +136,23 @@ Separately, `review transcribe` returns the draft's `warnings` in the final
 JSON. The player's `tabplayer/review.py` drops them in `_outcome`. Check the
 run's `*.bass.debug.json` for pitches excluded by tuning and pruned chords.
 
+## Astra's timeline lookups verified offline only
+
+**Status: open. Verified offline on 2026-12-20.**
+
+In the live ALL IS VANITY excerpt test, Astra found it laborious to count
+durations across one- and two-beat bars and asked for a continuous beat index.
+`bass_transcriber.review.timeline` now gives each Astra job read-only lookups
+from `check-base.json`. With temporary snapshots of the saved V1 projects, it
+reported b118 as 242.540-243.160 s and b125 as 246.760-247.060 s. It placed 243.250 s
+at b119:1.281 and flagged `b118:2.28` as outside. It measured 1.28125 beats from
+242.540 to 243.250 s. It mapped the isolated excerpt's b15 and b22 to the same beats
+shifted by 223.1 s, and kept Premonition's `b253:2.996` at 540.997680 s. A
+mocked staged job used the lookups, then the precheck, and published the
+reported time. No live run has used them. Whether Astra chooses them, and
+whether they save effort, needs a separately approved live test.
+The lookups always describe the starting score, not work in progress.
+
 ## Astra listening helper verified on one live excerpt
 
 On 2026-12-20, Codex CLI 0.179.0 delivered all 13 audio parts from eight
