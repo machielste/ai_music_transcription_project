@@ -116,8 +116,9 @@ stored times.
   start and end, so a chain like pop, hammer-on, pull-off is three notes, and a
   hammer-on may also slide. There is no separate link field: the source is
   always the latest earlier note on that string.
-- `slide_to` and `slide_unpitched_to` are target frets, reached at `end`. Zero is
-  a valid target. If an imported note has both, `slide_to` sets the path.
+- `slide_to` gives the fret reached at `end`. `slide_unpitched_to` gives the
+  direction and approximate extent of a release. Zero is valid for either.
+  If an imported note has both, `slide_to` sets the path.
 - `slide_path` (version 2) shapes a slide. It lists up to 16 points
   `{"at": fraction, "fret": fret}` that the slide passes on its way to
   `slide_to`. `at` is a share of the note's duration, strictly between 0 and 1

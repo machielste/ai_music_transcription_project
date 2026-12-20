@@ -118,7 +118,7 @@ Since 2026-12-20 an Astra pass can run `bass_transcriber.review.precheck` on
 its own score before finishing. It lists rejected lines, clashes, restored
 notes and material trims separately. Publishing behaves as before.
 
-## Astra's score check verified on one live excerpt
+## Astra's score check caught a sustain trim and rejected lines in live trials
 
 The check repeats ALL IS VANITY's lost edits in bars 118 and 125 with
 synthetic one-beat bars. Before and after repair it agrees with the real
@@ -131,15 +131,16 @@ On 2026-12-20 Astra ran the check twice during the second live 40.74 s
 ALL IS VANITY excerpt trial. The first check accepted every line and warned
 that n744 would lose 37 ms at the next attack. Astra shortened the note and
 rechecked. The final score published in the isolated project with no trims
-or rejected lines. A repair of a rejected bar remains untested live.
-Prepared folders and Claude passes are unchanged:
-Claude already has `check_lines`.
+or rejected lines. In the third excerpt trial (D), the first check failed
+on seven lines. Astra changed the slide endings and rechecked successfully.
+That repair lost the distinction between a definite target and a trailing
+release, as described below. Claude already has `check_lines`.
 
 Separately, `review transcribe` returns the draft's `warnings` in the final
 JSON. The player's `tabplayer/review.py` drops them in `_outcome`. Check the
 run's `*.bass.debug.json` for pitches excluded by tuning and pruned chords.
 
-## Astra's timeline lookups were skipped in the first live trial
+## Astra used its own timing arithmetic in both trials with timeline lookups
 
 In the live ALL IS VANITY excerpt test, Astra found it laborious to count
 durations across one- and two-beat bars and asked for a continuous beat index.
@@ -155,13 +156,12 @@ reported time.
 In the 2026-12-20 repeat with the optional tool available, Astra parsed
 `beats.txt` and wrote its own Python functions to convert a batch of attack
 and end times into score tokens. It still reported extra work on short bars.
-The session did not exercise the timeline module. Its live usability and
+In trial D it again converted times from the beat table in Python.
+Neither session exercised the timeline module. Its live usability and
 effect on effort remain unverified.
 The lookups always describe the starting score, not work in progress.
 
-## Hammer-ons, pull-offs and slide paths are verified offline only
-
-**Status: added 2026-12-20; no live pass has used them yet.**
+## Hammer-ons, pull-offs and slide paths in the ALL IS VANITY excerpt
 
 Native scores (schema version 2) mark hammer-ons and pull-offs on the note
 they arrive at, and pitched slides can pass points that make them wait, arrive
@@ -171,6 +171,13 @@ X/Y excerpt is the regression case: Y's G9 at 23.740-23.840 s reads back as a
 hammer-on from the popped G7 with exactly those times, and the G9 to G11 slide
 near 19.75 s stays one slide. This uses the saved beat grid, not a new pass.
 
+On 2026-12-20, live trial D produced 10 hammer-ons, 3 pull-offs and 15
+slides with timed points. It kept the G9 to G11 slide and wrote a pop on
+G7 at 23.645 s, a hammer-on to G9 at 23.750 s and a slapped open D at
+23.860 s. All hammer-ons and pull-offs survived publication. The example
+uses G7 to G9, so that pair alone tells us little about recognition.
+The bassist found the technique demo clear at playing speed.
+
 Limits of this first version:
 
 - The source of a hammer-on or pull-off is always the previous note on the same
@@ -179,9 +186,8 @@ Limits of this first version:
 - A mark that a revision leaves without a sound source is dropped with a report
   (precheck, `check_lines`, `check_edits` and the overhaul result), not refused.
   Contradictory marks such as `h` with `[P]` reject the line or edit.
-- Whether Astra and Claude use the vocabulary well, and whether the bassist finds
-  the H and P letters and bent trails readable at speed, is untested. The player's
-  drawing is covered by unit tests only.
+- One excerpt cannot establish the accuracy of technique choices across songs.
+  Claude's use of the new marks remains untested in a live pass.
 - Older players refuse version 2 projects and versions that use the new marks,
   with their existing "a newer player may be needed" message. Projects without
   them are still written as version 1. Rocksmith hammer-on and pull-off flags
@@ -198,7 +204,9 @@ same day, a slide may hold or reach frets at timed points and then trail off
 in version 2, and the player draws an arrow in the direction of the last step.
 Offline, the eight endings rebuilt from the saved score pass the precheck, keep
 their points through publishing and export, and read back unchanged. The
-published D version still has the > endings; nothing was re-run.
+published D version still has the `>` endings. A separate playback copy
+restored the eight releases without changing timing, other notes or audio.
+No live pass has yet run with the updated reader.
 
 - Projects with such notes need the current player. Players from the first
   version 2 commit refuse them with "needs a slide_to".
@@ -206,7 +214,7 @@ published D version still has the > endings; nothing was re-run.
   arrow shows a direction and an approximate extent, as before. A hammer-on or
   pull-off cannot leave a note that trails off, since it ends without a pitch.
 
-## Astra listening helper verified on one live excerpt
+## Astra listening helper verified in three passes on the same excerpt
 
 On 2026-12-20, Codex CLI 0.179.0 delivered all 13 audio parts from eight
 `review/listen.js` calls on an isolated 40.74 s excerpt of ALL IS VANITY.
@@ -216,7 +224,9 @@ The helper's PowerShell and FFmpeg path worked without escalation. The
 separate Python analysis still hit a uv launcher permission error before
 succeeding through automatic approval review.
 
-The trial specifically requested the helper. Voluntary use, PowerShell 7,
+In the two repeats, all 13 and 15 delivered parts respectively matched
+independent renders. All three trials specifically requested the helper
+for the initial audio check. Voluntary use, PowerShell 7,
 whole-song efficiency and any musical benefit remain unverified. Keep
 `tests/test_listen.py` offline and obtain approval before any further live run.
 
