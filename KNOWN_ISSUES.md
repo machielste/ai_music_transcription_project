@@ -118,27 +118,28 @@ Since 2026-12-20 an Astra pass can run `bass_transcriber.review.precheck` on
 its own score before finishing. It lists rejected lines, clashes, restored
 notes and material trims separately. Publishing behaves as before.
 
-## Astra's score check verified offline only
-
-**Status: open. Verified offline on 2026-12-20.**
+## Astra's score check verified on one live excerpt
 
 The check repeats ALL IS VANITY's lost edits in bars 118 and 125 with
 synthetic one-beat bars. Before and after repair it agrees with the real
 publication of a staged job with a mocked Astra, run as the same isolated
 `-I -B` command. A read-only replay of the saved whole-song answer reported
 exactly those two lines, and the excerpt answer passed. Both matched their
-published notes. No live run has used it. Whether Astra runs it unprompted,
-gets the uv launcher approved for it and repairs within three rechecks needs a
-separately approved live test. Prepared folders and Claude passes are unchanged:
+published notes.
+
+On 2026-12-20 Astra ran the check twice during the second live 40.74 s
+ALL IS VANITY excerpt trial. The first check accepted every line and warned
+that n744 would lose 37 ms at the next attack. Astra shortened the note and
+rechecked. The final score published in the isolated project with no trims
+or rejected lines. A repair of a rejected bar remains untested live.
+Prepared folders and Claude passes are unchanged:
 Claude already has `check_lines`.
 
 Separately, `review transcribe` returns the draft's `warnings` in the final
 JSON. The player's `tabplayer/review.py` drops them in `_outcome`. Check the
 run's `*.bass.debug.json` for pitches excluded by tuning and pruned chords.
 
-## Astra's timeline lookups verified offline only
-
-**Status: open. Verified offline on 2026-12-20.**
+## Astra's timeline lookups were skipped in the first live trial
 
 In the live ALL IS VANITY excerpt test, Astra found it laborious to count
 durations across one- and two-beat bars and asked for a continuous beat index.
@@ -149,8 +150,13 @@ at b119:1.281 and flagged `b118:2.28` as outside. It measured 1.28125 beats from
 242.540 to 243.250 s. It mapped the isolated excerpt's b15 and b22 to the same beats
 shifted by 223.1 s, and kept Premonition's `b253:2.996` at 540.997680 s. A
 mocked staged job used the lookups, then the precheck, and published the
-reported time. No live run has used them. Whether Astra chooses them, and
-whether they save effort, needs a separately approved live test.
+reported time.
+
+In the 2026-12-20 repeat with the optional tool available, Astra parsed
+`beats.txt` and wrote its own Python functions to convert a batch of attack
+and end times into score tokens. It still reported extra work on short bars.
+The session did not exercise the timeline module. Its live usability and
+effect on effort remain unverified.
 The lookups always describe the starting score, not work in progress.
 
 ## Astra listening helper verified on one live excerpt
