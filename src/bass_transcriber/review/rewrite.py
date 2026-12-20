@@ -8,7 +8,8 @@ same note. Lines that are not returned stay as they are.
 
 A malformed line leaves its bar unchanged and is reported. When many lines are
 malformed the whole answer is refused, since it probably is not what its
-author meant.
+author meant. A hammer-on or pull-off that the finished score leaves without a
+sound link to the note before it loses only its mark, which is reported too.
 """
 
 from __future__ import annotations
@@ -18,23 +19,35 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from bass_transcriber.native_score import TIME_DECIMALS
-from bass_transcriber.review.edits import MAX_FRET, NoteChange, _changes
+from bass_transcriber.review.edits import (
+    MAX_FRET,
+    NoteChange,
+    _changes,
+    check_legato_marks,
+    repair_legato,
+)
 from bass_transcriber.review.native import (
+    LEGATO_PREFIXES,
     TECHNIQUE_MARKS,
     NativeSongScore,
     label,
     notes_by_line,
+    read_slide_path,
     shown_timing,
+    slide_text,
     token,
 )
 from bass_transcriber.review.score import ScoreNote
 
 MAX_BAD_SHARE = 0.1
 _TOKEN = re.compile(
-    r"(?P<start>-?\d+(?:\.\d+)?)@(?P<string>[A-Ga-g][b#]?-?\d?):(?P<fret>\d+)"
-    r"/(?P<length>\d+(?:\.\d+)?)(?:\[(?P<marks>[A-Z]*)\])?"
-    r"(?:>(?P<slide>\d+))?(?:~(?P<trail>\d+))?(?P<pinned>\*)?(?:#(?P<id>\S+))?"
+    r"(?P<legato>[hHpP])?(?P<start>-?\d+(?:\.\d+)?)@(?P<string>[A-Ga-g][b#]?-?\d?):"
+    r"(?P<fret>\d+)/(?P<length>\d+(?:\.\d+)?)(?:\[(?P<marks>[A-Z]*)\])?"
+    r"(?P<slide>(?:>\d+(?:@\d+(?:\.\d+)?)?)+)?(?:~(?P<trail>\d+))?(?P<pinned>\*)?"
+    r"(?:#(?P<id>\S+))?"
 )
+_SLIDE_POINT = re.compile(r">(\d+)(?:@(\d+(?:\.\d+)?))?")
+_LEGATO = {mark: name for name, mark in LEGATO_PREFIXES.items()}
 _LABEL = re.compile(r"(b-?\d+|beats\d+|s\d+)(?:\s+to\s+(b-?\d+|beats\d+|s\d+))?")
 _MARKS = {mark: name for name, mark in TECHNIQUE_MARKS.items()}
 
@@ -59,6 +72,8 @@ class Rewrite:
     # The same, apart: clashes (also in ``rejected``) and each trim's seconds.
     clashes: tuple[str, ...] = ()
     trims: tuple[Trim, ...] = ()
+    # Hammer-on and pull-off marks dropped for want of a sound link, and why.
+    unlinked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -137,13 +152,14 @@ def read_rewrite(base: NativeSongScore, lines: Iterable[str], *, new_id_prefix: 
     if not candidate:
         raise RewriteError("the rewrite would leave no notes")
     candidate, trims, clashes = _one_note_per_string(base, candidate)
+    candidate, unlinked = repair_legato(base, candidate)
     score = base.with_notes(sorted(candidate, key=lambda n: (n.start, n.pitch, n.string, n.id)))
     score.check_revision(base)
     origins = {note.id: "own" for note in (*base.notes, *score.notes)}
     return Rewrite(score, _changes(base, score, origins, []),  # type: ignore[arg-type]
                    tuple(rejected + clashes), tuple(protected),
                    tuple(f"{trim.note} ends at {trim.next_note}" for trim in trims),
-                   tuple(clashes), tuple(trims))
+                   tuple(clashes), tuple(trims), tuple(problem for _, problem in unlinked))
 
 
 def _split(base: NativeSongScore, text: str) -> tuple[int, int, str]:
@@ -183,15 +199,35 @@ def _read_token(base: NativeSongScore, line: int, text: str, new_id: str) -> Sco
     if fret > MAX_FRET and (old is None or old.fret != fret):
         raise ValueError(f"{text} is above fret {MAX_FRET}")
     start, end = _times(base, line, match["start"], match["length"], old)
-    techniques = _techniques(text, match["marks"] or "", old)
-    slide, trail = (None if match[key] is None else int(match[key]) for key in ("slide", "trail"))
-    _check_slide(text, fret, slide, trail, old)
+    techniques = _techniques(text, match["marks"] or "", match["legato"], old)
+    trail = None if match["trail"] is None else int(match["trail"])
+    slide, path = _slide(base, text, match["slide"], fret, start, end, old)
+    _check_slide(text, fret, slide, trail, old, bool(path))
     moved = old is None or (old.string, old.fret) != (string, fret)
     return ScoreNote(
         old.id if old else new_id, base.open_pitch(string) + fret, start, end, string, fret,
         pinned=old.pinned if old else False, kept=moved or (old is not None and old.kept),
-        techniques=techniques, slide_to=slide, slide_unpitched_to=trail,
+        techniques=techniques, slide_to=slide, slide_unpitched_to=trail, slide_path=path,
     )
+
+
+def _slide(base: NativeSongScore, text: str, written: str | None, fret: int, start: float,
+           end: float, old: ScoreNote | None) -> tuple[int | None, tuple[tuple[float, int], ...]]:
+    """A pitched slide's target and points; a slide that reads the same keeps its exact
+    points while its note keeps its time."""
+    if written is None:
+        return None, ()
+    if old is not None and (old.fret, old.start, old.end) == (fret, start, end) \
+            and slide_text(base, old) == written:
+        return old.slide_to, old.slide_path
+    points = [(int(target), float(at) if at else None)
+              for target, at in _SLIDE_POINT.findall(written)]
+    if len(points) == 1 and points[0][1] is None:
+        return points[0][0], ()
+    try:
+        return read_slide_path(base, start, end, fret, points)
+    except ValueError as error:
+        raise ValueError(f"{text}: {error}") from None
 
 
 def _times(base: NativeSongScore, line: int, shown_start: str, shown_length: str,
@@ -252,23 +288,35 @@ def _start_seconds(base: NativeSongScore, line: int, beat: str) -> float:
     return snapped
 
 
-def _techniques(text: str, marks: str, old: ScoreNote | None) -> tuple[str, ...]:
+def _techniques(text: str, marks: str, legato: str | None,
+                old: ScoreNote | None) -> tuple[str, ...]:
     if any(mark not in _MARKS for mark in marks) or len(set(marks)) < len(marks):
         raise ValueError(f"{text} has unknown marks; use {', '.join(_MARKS)}")
-    techniques = tuple(name for name, mark in TECHNIQUE_MARKS.items() if mark in marks)
-    if {"slap", "pop"} <= set(techniques) and (old is None or old.techniques != techniques):
+    named = {name for name, mark in TECHNIQUE_MARKS.items() if mark in marks}
+    if legato:
+        named.add(_LEGATO[legato.lower()])
+    techniques = tuple(name for name in (*TECHNIQUE_MARKS, *LEGATO_PREFIXES) if name in named)
+    if old is not None and old.techniques == techniques:
+        return techniques
+    if {"slap", "pop"} <= named:
         raise ValueError(f"{text} is slapped and popped at once")
+    try:
+        check_legato_marks(techniques)
+    except ValueError as error:
+        raise ValueError(f"{text}: {error}") from None
     return techniques
 
 
 def _check_slide(text: str, fret: int, slide: int | None, trail: int | None,
-                 old: ScoreNote | None) -> None:
+                 old: ScoreNote | None, has_path: bool = False) -> None:
     if old is not None and (old.fret, old.slide_to, old.slide_unpitched_to) == (fret, slide, trail):
         return
     if slide is not None and trail is not None:
         raise ValueError(f"{text} slides twice")
     for target in (slide, trail):
-        if target is not None and (target > MAX_FRET or target == fret):
+        # A slide with points may come back to where it started; its points travel.
+        if target is not None and (target > MAX_FRET or (target == fret and not (
+                has_path and target == slide))):
             raise ValueError(f"{text} needs another slide target from 0 to {MAX_FRET}")
 
 

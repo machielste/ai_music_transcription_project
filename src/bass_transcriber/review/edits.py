@@ -16,8 +16,14 @@ The same rules serve ToneLib scores on a slot grid and native scores in seconds;
 the score itself knows its unit (:class:`~bass_transcriber.review.score.ReviewScore`).
 Only native scores have techniques and slides. In a native edit an absent field
 keeps what the note has, an empty ``techniques`` list clears them and
-``clear_slide`` removes a slide. Techniques and slides the player asked for pin
-the note as well.
+``clear_slide`` removes a slide. A new slide target replaces the whole slide,
+including its points; ``slide_path`` alone changes the points. Techniques and
+slides the player asked for pin the note as well.
+
+A hammer-on or pull-off leaves the note before it on the same string. When the
+finished revision leaves such a mark without a sound link, for example because
+an edit moved the note it came from, the mark is dropped and the edit that set
+or broke it says so.
 """
 
 from __future__ import annotations
@@ -27,7 +33,14 @@ from dataclasses import asdict, dataclass, replace
 from itertools import groupby, product
 from typing import Literal, cast
 
-from bass_transcriber.native_score import TECHNIQUES
+from bass_transcriber.native_score import (
+    LEGATO,
+    NOT_LEGATO,
+    TECHNIQUES,
+    NativeNote,
+    legato_problem,
+    slide_travels,
+)
 from bass_transcriber.review.score import ReviewScore, ScoreNote, pitch_name
 from bass_transcriber.tab.fingering import (
     FINGERING_PROFILES,
@@ -50,7 +63,8 @@ Origin = Literal["requested", "own"]
 _ORIGINS = ("requested", "own")
 _COMMON_FIELDS = {"op", "note", "comment", "reason", "origin", "pitch", "string", "fret"}
 _SLOT_FIELDS = {"start_slot", "end_slot"}
-_NATIVE_FIELDS = {"start", "end", "techniques", "slide_to", "slide_unpitched_to", "clear_slide"}
+_NATIVE_FIELDS = {"start", "end", "techniques", "slide_to", "slide_unpitched_to", "clear_slide",
+                  "slide_path"}
 _WHOLE_NUMBERS = ("pitch", "string", "fret", "start_slot", "end_slot",
                   "slide_to", "slide_unpitched_to")
 MAX_FRET = 24
@@ -75,11 +89,13 @@ class Edit:
     slide_to: int | None = None
     slide_unpitched_to: int | None = None
     clear_slide: bool = False
+    # Points a pitched slide passes: a time (seconds or a position) and a fret each.
+    slide_path: tuple[tuple[float | str, int], ...] | None = None
 
     @property
     def shapes_note(self) -> bool:
         """Whether the edit says something about techniques or slides."""
-        return (self.techniques is not None or self.clear_slide
+        return (self.techniques is not None or self.clear_slide or self.slide_path is not None
                 or self.slide_to is not None or self.slide_unpitched_to is not None)
 
 
@@ -154,8 +170,29 @@ def parse_edits(payload: object, string_numbers: Mapping[str, int] | None = None
         edits.append(Edit(cast(EditOp, op), note=note, comment=comment, reason=reason[:500],
                           origin=cast(Origin, origin), start=_time(item, "start", index),
                           end=_time(item, "end", index), techniques=_techniques(item, index),
-                          clear_slide=_flag(item, "clear_slide", index), **values))
+                          clear_slide=_flag(item, "clear_slide", index),
+                          slide_path=_slide_path(item, index), **values))
     return edits
+
+
+def _slide_path(item: Mapping[str, object], index: int,
+                ) -> tuple[tuple[float | str, int], ...] | None:
+    value = item.get("slide_path")
+    if value is None:
+        return None
+    message = (f'edit {index} slide_path must be a list of points such as '
+               '{"at": "b12:2.5", "fret": 9}')
+    if not isinstance(value, list):
+        raise ValueError(message)
+    points: list[tuple[float | str, int]] = []
+    for point in value:
+        if not isinstance(point, dict) or set(point) != {"at", "fret"}:
+            raise ValueError(message)
+        at, fret = _time(point, "at", index), point["fret"]
+        if at is None or not isinstance(fret, int) or isinstance(fret, bool):
+            raise ValueError(message)
+        points.append((at, fret))
+    return tuple(points)
 
 
 def _time(item: Mapping[str, object], key: str, index: int) -> float | str | None:
@@ -237,7 +274,7 @@ def apply_edits(
                 added += 1
                 note_id = f"{new_id_prefix}{added}"
                 string, fret = placement or _lowest_fret(pitch, score.strings)
-                new_note = _shaped(edit, ScoreNote(
+                new_note = _shaped(score, edit, ScoreNote(
                     note_id, pitch, start, end, string, fret,
                     pinned=requested and (placement is not None or edit.shapes_note),
                     kept=placement is not None,
@@ -274,7 +311,7 @@ def apply_edits(
                     needs_placement.add(target.id)
                 else:
                     (string, fret), pinned, kept = placement, requested or target.pinned, True
-                updated = _shaped(edit, _with_slide(edit, target, replace(
+                updated = _shaped(score, edit, _with_slide(edit, target, replace(
                     target, pitch=pitch, start=start, end=end, string=string, fret=fret,
                     pinned=pinned or (requested and edit.shapes_note), kept=kept,
                 )))
@@ -309,6 +346,14 @@ def apply_edits(
 
     revised = _refinger(score, list(notes.values()), touched, needs_placement, edited,
                         chosen_ends, profile)
+    linked, dropped = repair_legato(score, list(revised.notes))
+    if dropped:
+        revised = revised.with_notes(linked)
+        for note_id, problem in dropped:
+            position = _responsible_edit(edits, outcomes, note_id)
+            if position is not None:
+                outcome = outcomes[position]
+                outcomes[position] = replace(outcome, message=f"{outcome.message}; {problem}")
     revised.check_revision(score)
     final = {note.id: note for note in revised.notes}
     for index, (note_id, edit) in placed_by.items():
@@ -323,6 +368,58 @@ def apply_edits(
                 f"the placement did not hold: the note ended up as {where}",
             )
     return RevisionResult(revised, tuple(outcomes), _changes(score, revised, edited, touched))
+
+
+def repair_legato(before: ReviewScore, notes: list[ScoreNote],
+                  ) -> tuple[list[ScoreNote], list[tuple[str, str]]]:
+    """Drop hammer-on and pull-off marks that a revision left without a sound link.
+
+    A mark that was already unsound in ``before``, with the same note before it,
+    stays, as imported charts may break the rules; so does a pinned note's.
+    Returns the notes and, for every dropped mark, its note id and why.
+    """
+    old = {note.id: note for note in before.notes}
+    old_source = {note.id: source for note, source in legato_pairs(before.notes)}
+    result = {note.id: note for note in notes}
+    dropped: list[tuple[str, str]] = []
+    for note, source in legato_pairs(notes):
+        problem = legato_problem(_as_native(note), None if source is None else _as_native(source))
+        if not problem:
+            continue
+        unchanged = old.get(note.id) == note and old_source.get(note.id) == source
+        if unchanged or (note.pinned and old.get(note.id) == note):
+            continue
+        result[note.id] = replace(note, techniques=tuple(
+            name for name in note.techniques if name not in LEGATO))
+        dropped.append((note.id, f"{note.id} at {before.position(note.start)} {problem}, so "
+                                 "its mark was dropped"))
+    return [result[note.id] for note in notes], dropped
+
+
+def legato_pairs(notes: Iterable[ScoreNote]) -> Iterable[tuple[ScoreNote, ScoreNote | None]]:
+    """Every hammer-on or pull-off with the note before it on its string."""
+    ordered = sorted(notes, key=lambda n: (n.string, n.start, n.end, n.id))
+    for _, group in groupby(ordered, key=lambda n: n.string):
+        previous: ScoreNote | None = None
+        for note in group:
+            if any(name in note.techniques for name in LEGATO):
+                yield note, previous
+            previous = note
+
+
+def _as_native(note: ScoreNote) -> NativeNote:
+    return NativeNote(note.id, note.start, note.end, 0, note.fret, note.techniques,
+                      note.slide_to, note.slide_unpitched_to, note.slide_path)
+
+
+def _responsible_edit(edits: Sequence[Edit], outcomes: Sequence[EditOutcome],
+                      note_id: str) -> int | None:
+    """The applied edit that last touched a note, else the last applied edit."""
+    applied = [i for i, outcome in enumerate(outcomes) if outcome.applied]
+    for index in reversed(applied):
+        if edits[index].note == note_id:
+            return index
+    return applied[-1] if applied else None
 
 
 def _check_own_fix(edit: Edit, target: ScoreNote) -> None:
@@ -353,39 +450,87 @@ def _where(note: ScoreNote) -> tuple[object, ...]:
 
 
 def _with_slide(edit: Edit, before: ScoreNote, note: ScoreNote) -> ScoreNote:
-    """Keep a slide's size when its note moves to another fret."""
+    """Keep a slide's size and shape when its note moves to another fret.
+
+    Its points are fractions of the note, so they also keep their place in a
+    note that is moved or made longer.
+    """
     shift = note.fret - before.fret
     chosen = edit.clear_slide or edit.slide_to is not None or edit.slide_unpitched_to is not None
     if not shift or chosen or note.slide_target is None:
         return note
     pitched, unpitched = (None if value is None else value + shift
                           for value in (note.slide_to, note.slide_unpitched_to))
-    if any(value is not None and not 0 <= value <= MAX_FRET for value in (pitched, unpitched)):
+    path = tuple((at, fret + shift) for at, fret in note.slide_path)
+    if any(value is not None and not 0 <= value <= MAX_FRET
+           for value in (pitched, unpitched, *(fret for _, fret in path))):
         raise ValueError("the note's slide would leave the neck there; give a new slide target "
                          "or clear_slide")
-    return replace(note, slide_to=pitched, slide_unpitched_to=unpitched)
+    return replace(note, slide_to=pitched, slide_unpitched_to=unpitched, slide_path=path)
 
 
-def _shaped(edit: Edit, note: ScoreNote) -> ScoreNote:
+def _shaped(score: ReviewScore, edit: Edit, note: ScoreNote) -> ScoreNote:
     """Apply an edit's techniques and slide to a note that already has its place and time."""
     if edit.techniques is not None:
         if {"slap", "pop"} <= set(edit.techniques):
             raise ValueError("a note is slapped or popped, not both")
+        check_legato_marks(edit.techniques)
         note = replace(note, techniques=edit.techniques)
     if edit.slide_to is not None and edit.slide_unpitched_to is not None:
         raise ValueError("give slide_to or slide_unpitched_to, not both")
     target = edit.slide_unpitched_to if edit.slide_to is None else edit.slide_to
     if edit.clear_slide:
-        if target is not None:
+        if target is not None or edit.slide_path:
             raise ValueError("clear_slide cannot come with a new slide")
-        return replace(note, slide_to=None, slide_unpitched_to=None)
-    if target is None:
-        return note
-    if not 0 <= target <= MAX_FRET:
-        raise ValueError(f"slide target {target} is outside 0-{MAX_FRET}")
-    if target == note.fret:
-        raise ValueError(f"the note already starts on fret {target}; slide to another fret")
-    return replace(note, slide_to=edit.slide_to, slide_unpitched_to=edit.slide_unpitched_to)
+        return replace(note, slide_to=None, slide_unpitched_to=None, slide_path=())
+    if target is not None:
+        if not 0 <= target <= MAX_FRET:
+            raise ValueError(f"slide target {target} is outside 0-{MAX_FRET}")
+        note = replace(note, slide_to=edit.slide_to, slide_unpitched_to=edit.slide_unpitched_to,
+                       slide_path=())
+    if edit.slide_path is not None:
+        if note.slide_to is None:
+            raise ValueError("slide_path needs slide_to, the fret where the slide ends")
+        note = replace(note, slide_path=_path_fractions(score, note, edit.slide_path))
+    if (target is not None or edit.slide_path is not None) and (
+            not slide_travels(note.fret, note.slide_to, note.slide_path)
+            or note.slide_unpitched_to == note.fret):
+        raise ValueError(f"the note already starts on fret {note.fret}; slide to another fret")
+    return note
+
+
+def check_legato_marks(techniques: Iterable[str]) -> None:
+    """Refuse marks that contradict a hammer-on or pull-off on the same note."""
+    names = set(techniques)
+    marks = [name for name in LEGATO if name in names]
+    if len(marks) > 1:
+        raise ValueError("a note is a hammer-on or a pull-off, not both")
+    if marks and (clash := [name for name in NOT_LEGATO if name in names]):
+        raise ValueError(f"a {marks[0].replace('_', '-')} is sounded by the fretting hand "
+                         f"alone, so it cannot also be {clash[0].replace('_', ' ')}")
+
+
+def _path_fractions(score: ReviewScore, note: ScoreNote,
+                    points: Sequence[tuple[float | str, int]]) -> tuple[tuple[float, int], ...]:
+    """Slide points given as times, as fractions of the note's duration."""
+    path: list[tuple[float, int]] = []
+    inside = "every slide point must lie inside the note, after its start and before its end"
+    for at, fret in points:
+        if not 0 <= fret <= MAX_FRET:
+            raise ValueError(f"slide point fret {fret} is outside 0-{MAX_FRET}")
+        if note.end <= note.start:
+            raise ValueError(inside)
+        try:
+            seconds = score.edit_timing(at, note.end, None)[0]
+        except ValueError:
+            raise ValueError(inside) from None
+        fraction = round((seconds - note.start) / (note.end - note.start), 6)
+        if not 0 < fraction < 1:
+            raise ValueError(inside)
+        if path and fraction <= path[-1][0]:
+            raise ValueError("slide points must follow each other in time")
+        path.append((fraction, fret))
+    return tuple(path)
 
 
 def _pitch_and_placement(
@@ -450,8 +595,11 @@ def _label(score: ReviewScore, note: ScoreNote) -> str:
 
 def describe_shape(note: ScoreNote) -> str:
     """Techniques and slide in words, such as ``, slap, ghost, slide to 9``."""
-    parts = list(note.techniques)
-    if note.slide_to is not None:
+    parts = [name.replace("_", "-") if name in LEGATO else name for name in note.techniques]
+    if note.slide_path:
+        via = ", ".join(f"{fret} at {at:.0%}" for at, fret in note.slide_path)
+        parts.append(f"slide via {via} to {note.slide_to}")
+    elif note.slide_to is not None:
         parts.append(f"slide to {note.slide_to}")
     if note.slide_unpitched_to is not None:
         parts.append(f"unpitched slide towards {note.slide_unpitched_to}")
@@ -636,8 +784,9 @@ def _changes(
             changes.append(change("changed", previous, note))
         elif (previous.string, previous.fret) != (note.string, note.fret):
             changes.append(change("refingered", previous, note))
-        elif (previous.techniques, previous.slide_to, previous.slide_unpitched_to) != (
-            note.techniques, note.slide_to, note.slide_unpitched_to
+        elif (previous.techniques, previous.slide_to, previous.slide_unpitched_to,
+              previous.slide_path) != (
+            note.techniques, note.slide_to, note.slide_unpitched_to, note.slide_path
         ):
             changes.append(change("technique", previous, note))
     changes.sort(key=_change_start)

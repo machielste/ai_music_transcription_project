@@ -582,5 +582,7 @@ def _describe_change(score: ReviewScore, change: NoteChange) -> Document:
             **({} if note.slide_to is None else {"slide_to": note.slide_to}),
             **({} if note.slide_unpitched_to is None
                else {"slide_unpitched_to": note.slide_unpitched_to}),
+            **({"slide_path": [{"at": round(at, 6), "fret": fret}
+                               for at, fret in note.slide_path]} if note.slide_path else {}),
         }
     return document

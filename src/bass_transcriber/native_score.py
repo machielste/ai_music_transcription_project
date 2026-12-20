@@ -20,8 +20,16 @@ from bass_transcriber.export.fingering_json import FingeringDocument
 from bass_transcriber.models import RhythmGrid
 from bass_transcriber.tab.clock import BEATS_PER_BAR, BeatClock, slot_clock
 
-# The Tab Player's names, in the order its Rocksmith reader lists them.
-TECHNIQUES = ("slap", "pop", "ghost", "harmonic", "pinch_harmonic", "palm_mute", "bend")
+# The Tab Player's names, in the order its Rocksmith reader lists them. Hammer-ons
+# and pull-offs came with schema version 2 and are marked on the destination note.
+TECHNIQUES = ("slap", "pop", "ghost", "harmonic", "pinch_harmonic", "palm_mute", "bend",
+              "hammer_on", "pull_off")
+LEGATO = ("hammer_on", "pull_off")
+# A hammer-on or pull-off is no right-hand attack, and it needs a pitch to land on.
+NOT_LEGATO = ("slap", "pop", "ghost", "harmonic", "pinch_harmonic")
+SCHEMA_VERSIONS = (1, 2)
+LEGATO_GAP = 0.1  # Seconds of silence at most between a legato note and the note it leaves.
+MAX_SLIDE_POINTS = 16
 STRING_COUNTS = (4, 5)
 MAX_FRET = 36  # What the player can show; imported charts may use all of it.
 MAX_NEW_FRET = 24
@@ -42,6 +50,9 @@ class NativeNote:
     techniques: tuple[str, ...] = ()
     slide_to: int | None = None
     slide_unpitched_to: int | None = None
+    # Points a pitched slide passes before it reaches ``slide_to`` at ``end``: each
+    # a fraction of the note's duration, strictly between 0 and 1, and a fret.
+    slide_path: tuple[tuple[float, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +129,9 @@ def score_payload(score: NativeScore) -> dict[str, object]:
             entry["slide_to"] = note.slide_to
         if note.slide_unpitched_to is not None:
             entry["slide_unpitched_to"] = note.slide_unpitched_to
+        if note.slide_path:
+            entry["slide_path"] = [{"at": _rounded(at), "fret": fret}
+                                   for at, fret in note.slide_path]
         notes.append(entry)
     return {
         "beats": [{"time": _rounded(beat.time), "bar": beat.bar} for beat in score.beats],
@@ -125,8 +139,20 @@ def score_payload(score: NativeScore) -> dict[str, object]:
     }
 
 
-def parse_score(payload: object, tuning: Sequence[int]) -> NativeScore:
-    """Validate a ``score.json`` document; every reader applies these same rules."""
+def schema_version_for(score: NativeScore) -> int:
+    """The oldest schema version that holds everything in this score."""
+    return 2 if any(uses_version_2(note) for note in score.notes) else 1
+
+
+def uses_version_2(note: NativeNote) -> bool:
+    return bool(note.slide_path) or any(name in note.techniques for name in LEGATO)
+
+
+def parse_score(payload: object, tuning: Sequence[int], schema_version: int = 2) -> NativeScore:
+    """Validate a ``score.json`` document; every reader applies these same rules.
+
+    Review snapshots carry no manifest and are read as the newest version.
+    """
     if not isinstance(payload, dict):
         raise ValueError("the score must be a JSON object")
     raw_beats, raw_notes = payload.get("beats"), payload.get("notes")
@@ -145,6 +171,11 @@ def parse_score(payload: object, tuning: Sequence[int]) -> NativeScore:
     notes = [_parse_note(raw, index, len(tuning)) for index, raw in enumerate(raw_notes, start=1)]
     if len({note.id for note in notes}) != len(notes):
         raise ValueError("every note needs its own id")
+    if schema_version < 2:
+        for note in notes:
+            if uses_version_2(note):
+                raise ValueError(f"note {note.id} uses hammer-ons, pull-offs or slide paths, "
+                                 "which need schema_version 2")
     return NativeScore(tuple(tuning), sort_notes(notes), tuple(beats))
 
 
@@ -161,12 +192,63 @@ def check_new_notes(notes: Sequence[NativeNote]) -> None:
             raise ValueError(f"{where} cannot be both slapped and popped")
         if note.slide_to is not None and note.slide_unpitched_to is not None:
             raise ValueError(f"{where} needs one kind of slide, not two")
-        if note.fret in (note.slide_to, note.slide_unpitched_to):
+        if max((note.slide_to or 0, note.slide_unpitched_to or 0,
+                *(fret for _, fret in note.slide_path))) > MAX_NEW_FRET:
+            raise ValueError(f"{where} slides above fret {MAX_NEW_FRET}")
+        if not slide_travels(note.fret, note.slide_to, note.slide_path) \
+                or note.fret == note.slide_unpitched_to:
             raise ValueError(f"{where} slides to the fret it starts on")
         previous = last_on_string.get(note.string)
         if previous is not None and note.time < previous.end:
             raise ValueError(f"{where} overlaps note {previous.id} on the same string")
+        if problem := legato_problem(note, previous):
+            raise ValueError(f"{where} {problem}")
         last_on_string[note.string] = note
+
+
+def slide_travels(fret: int, slide_to: int | None, path: Sequence[tuple[float, int]]) -> bool:
+    """Whether a pitched slide, if there is one, goes anywhere at all."""
+    return slide_to is None or any(point != fret for point in (slide_to, *(f for _, f in path)))
+
+
+def landing_fret(note: NativeNote) -> int | None:
+    """Where a note's pitch ends, or None for a note without a pitch to leave."""
+    if "ghost" in note.techniques or "harmonic" in note.techniques \
+            or note.slide_unpitched_to is not None:
+        return None
+    return note.fret if note.slide_to is None else note.slide_to
+
+
+def legato_problem(note: NativeNote, source: NativeNote | None) -> str:
+    """Why a hammer-on or pull-off cannot leave ``source``, the note before it on
+    its string; empty when the note has neither mark or the link is sound.
+
+    The stricter rules for new notes refuse such a note. Review drops a mark that a
+    revision leaves without a sound link, and reports it.
+    """
+    marks = [name for name in LEGATO if name in note.techniques]
+    if not marks:
+        return ""
+    if len(marks) > 1:
+        return "cannot be a hammer-on and a pull-off at once"
+    name = "hammer-on" if marks[0] == "hammer_on" else "pull-off"
+    if clash := [t for t in NOT_LEGATO if t in note.techniques]:
+        return f"is a {name}, so it cannot also be {clash[0].replace('_', ' ')}"
+    if source is None:
+        return f"is a {name} without an earlier note on its string"
+    landing = landing_fret(source)
+    if landing is None:
+        return f"is a {name} from note {source.id}, which has no pitch to leave"
+    if note.time <= source.time:
+        return f"is a {name} that starts with note {source.id}"
+    if note.time - source.end > LEGATO_GAP:
+        return (f"is a {name} from note {source.id}, which stops "
+                f"{note.time - source.end:.3f}s earlier")
+    if marks[0] == "hammer_on" and note.fret <= landing:
+        return f"is a hammer-on to fret {note.fret}, which is not above fret {landing}"
+    if marks[0] == "pull_off" and note.fret >= landing:
+        return f"is a pull-off to fret {note.fret}, which is not below fret {landing}"
+    return ""
 
 
 def check_tuning(value: object) -> tuple[int, ...]:
@@ -209,7 +291,30 @@ def _parse_note(raw: object, index: int, string_count: int) -> NativeNote:
         techniques=tuple(name for name in TECHNIQUES if name in techniques),
         slide_to=_slide(raw, "slide_to", note_id),
         slide_unpitched_to=_slide(raw, "slide_unpitched_to", note_id),
+        slide_path=_slide_path(raw, note_id),
     )
+
+
+def _slide_path(raw: dict[str, Any], note_id: str) -> tuple[tuple[float, int], ...]:
+    value = raw.get("slide_path")
+    if value is None or value == []:
+        return ()
+    what = f"note {note_id} slide_path"
+    if not isinstance(value, list) or len(value) > MAX_SLIDE_POINTS:
+        raise ValueError(f"{what} must be an array of at most {MAX_SLIDE_POINTS} points")
+    if raw.get("slide_to") is None:
+        raise ValueError(f"{what} needs a slide_to, where the slide ends")
+    points: list[tuple[float, int]] = []
+    for point in value:
+        if not isinstance(point, dict):
+            raise ValueError(f"{what} points must be objects with at and fret")
+        at = point.get("at")
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 < at < 1:
+            raise ValueError(f"{what} at must be a fraction of the note between 0 and 1")
+        if points and at <= points[-1][0]:
+            raise ValueError(f"{what} points must follow each other in time")
+        points.append((float(at), _fret(point.get("fret"), f"{what} fret")))
+    return tuple(points)
 
 
 def _slide(raw: dict[str, Any], key: str, note_id: str) -> int | None:

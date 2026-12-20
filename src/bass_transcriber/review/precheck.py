@@ -46,7 +46,8 @@ def write_snapshot(folder: Path, score: NativeSongScore, base_version: int,
         "recording_seconds": score.recording_seconds, "monophonic": score.monophonic,
         "beats": [[beat.time, beat.bar] for beat in score.beats],
         "notes": [[n.id, n.pitch, n.start, n.end, n.string, n.fret, n.pinned, n.kept,
-                   list(n.techniques), n.slide_to, n.slide_unpitched_to] for n in score.notes],
+                   list(n.techniques), n.slide_to, n.slide_unpitched_to,
+                   [list(point) for point in n.slide_path]] for n in score.notes],
     }
     # Python writes floats so that they read back to the same value.
     text = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
@@ -72,10 +73,12 @@ def read_snapshot(folder: Path) -> Snapshot:
 
 
 def _score(document: dict[str, Any]) -> NativeSongScore:
+    # Snapshots from before slide paths have eleven fields per note.
     notes = tuple(
         ScoreNote(str(i), int(p), float(s), float(e), int(st), int(f), bool(pin), bool(kept),
-                  tuple(str(t) for t in tech), _fret(slide), _fret(trail))
-        for i, p, s, e, st, f, pin, kept, tech, slide, trail in document["notes"])
+                  tuple(str(t) for t in tech), _fret(slide), _fret(trail),
+                  tuple((float(at), int(fret)) for at, fret in (path[0] if path else ())))
+        for i, p, s, e, st, f, pin, kept, tech, slide, trail, *path in document["notes"])
     return NativeSongScore(
         str(document["title"]), tuple((int(a), int(b)) for a, b in document["strings"]),
         tuple(NativeBeat(float(t), bool(bar)) for t, bar in document["beats"]),
@@ -164,12 +167,14 @@ def _verdict(base: NativeSongScore, rewrite: Rewrite) -> Outcome:
         ("Clashes; the second note was dropped:", list(rewrite.clashes)),
         ("Player-requested notes (*) stay as they are; your edit there does not apply:",
          list(rewrite.protected)),
+        ("Hammer-on and pull-off marks that would be dropped; the notes stay:",
+         list(rewrite.unlinked)),
         (f"Advisory: sustains cut short at the next note on their string (over "
          f"{MATERIAL_TRIM_SECONDS * 1000:.0f} ms):", trims),
     ]
     summary = _summary(base, rewrite)
-    if rejected or rewrite.clashes:
-        lost = len(rejected) + len(rewrite.clashes)
+    if rejected or rewrite.clashes or rewrite.unlinked:
+        lost = len(rejected) + len(rewrite.clashes) + len(rewrite.unlinked)
         then = ("A version would still be published without those lines." if rewrite.changes else
                 "No version would be published, since nothing else changes.")
         headline = f"CHECK NOT CLEAN - {lost} edit{'s' * (lost != 1)} would be lost. {then}"

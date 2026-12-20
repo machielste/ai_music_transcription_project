@@ -46,7 +46,8 @@ from bass_transcriber.review.session import (
     write_json,
 )
 
-_NOTE_FIELDS = ("time", "end", "string", "fret", "techniques", "slide_to", "slide_unpitched_to")
+_NOTE_FIELDS = ("time", "end", "string", "fret", "techniques", "slide_to", "slide_unpitched_to",
+                "slide_path")
 
 
 def import_chart(request: Document, audio: Path, output: Path,

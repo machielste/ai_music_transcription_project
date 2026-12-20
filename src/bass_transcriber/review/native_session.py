@@ -46,7 +46,7 @@ from bass_transcriber.review.session import (
 TRANSCRIBED = ("transcription", "tonelib")
 _REPORT_FIELDS = ("mode", "runner", "model", "codex_session", "usage", "request", "report",
                   "uncertain", "media",
-                  "missing", "inputs", "rejected_lines", "protected")
+                  "missing", "inputs", "rejected_lines", "protected", "unlinked_marks")
 
 
 class NativeSession(Session):

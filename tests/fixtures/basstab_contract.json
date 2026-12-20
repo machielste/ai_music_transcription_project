@@ -144,7 +144,7 @@
         "future": 1,
         "notes": [
           {"id": "b", "time": 1, "end": 2, "string": 2, "fret": 3, "techniques": ["bend", "pinch_harmonic", "ghost", "pop"], "vibrato": 2},
-          {"id": "a", "time": 1, "end": 2, "string": 2, "fret": 3, "techniques": [], "slide_to": null, "slide_unpitched_to": null}
+          {"id": "a", "time": 1, "end": 2, "string": 2, "fret": 3, "techniques": [], "slide_to": null, "slide_unpitched_to": null, "slide_path": []}
         ]
       },
       "manifest": {"tuning": [21, 28, 33, 38, 43], "future": {"any": "thing"}},
@@ -164,11 +164,64 @@
           {"id": "b", "time": 1.0, "end": 2.0, "string": 2, "fret": 3, "techniques": ["pop", "ghost", "pinch_harmonic", "bend"]}
         ]
       }
+    },
+    {
+      "name": "schema version 2: hammer-ons and pull-offs on the destination note, from and to open strings, after a pop or slap and before a slide, and slides that wait, arrive early or scoop back",
+      "manifest": {"schema_version": 2},
+      "score": {
+        "beats": [
+          {"time": 0.5, "bar": true},
+          {"time": 0.754, "bar": false},
+          {"time": 1.011, "bar": false},
+          {"time": 1.263, "bar": false},
+          {"time": 1.52, "bar": true}
+        ],
+        "notes": [
+          {"id": "s2", "time": 1.6, "end": 1.9, "string": 2, "fret": 5, "slide_to": 9, "slide_path": [{"at": 0.5, "fret": 5}]},
+          {"id": "s1", "time": 1.3, "end": 1.6, "string": 2, "fret": 7, "slide_to": 7, "slide_path": [{"at": 0.25, "fret": 9}, {"at": 0.5, "fret": 7}]},
+          {"id": "s3", "time": 0.5, "end": 0.9, "string": 1, "fret": 5, "slide_to": 7, "slide_path": [{"at": 0.3, "fret": 7}]},
+          {"id": "o3", "time": 1.2, "end": 1.3, "string": 3, "fret": 0, "techniques": ["pull_off"]},
+          {"id": "o2", "time": 1.1, "end": 1.2, "string": 3, "fret": 2, "techniques": ["hammer_on", "palm_mute"]},
+          {"id": "o1", "time": 1.0, "end": 1.1, "string": 3, "fret": 0},
+          {"id": "q2", "time": 0.6, "end": 0.9, "string": 0, "fret": 5, "techniques": ["hammer_on"], "slide_to": 7},
+          {"id": "q1", "time": 0.5, "end": 0.6, "string": 0, "fret": 3, "techniques": ["slap"]},
+          {"id": "p3", "time": 0.7, "end": 0.8, "string": 4, "fret": 7, "techniques": ["pull_off"]},
+          {"id": "p2", "time": 0.6, "end": 0.7, "string": 4, "fret": 9, "techniques": ["hammer_on"]},
+          {"id": "p1", "time": 0.5, "end": 0.6, "string": 4, "fret": 7, "techniques": ["pop"]}
+        ]
+      },
+      "expected": {
+        "strings": ["B", "E", "A", "D", "G"],
+        "tuning": [23, 28, 33, 38, 43],
+        "duration": 2.0,
+        "beats": [
+          {"time": 0.5, "bar": true},
+          {"time": 0.754, "bar": false},
+          {"time": 1.011, "bar": false},
+          {"time": 1.263, "bar": false},
+          {"time": 1.52, "bar": true}
+        ],
+        "notes": [
+          {"id": "q1", "time": 0.5, "end": 0.6, "string": 0, "fret": 3, "techniques": ["slap"]},
+          {"id": "s3", "time": 0.5, "end": 0.9, "string": 1, "fret": 5, "slide_to": 7, "slide_path": [{"at": 0.3, "fret": 7}]},
+          {"id": "p1", "time": 0.5, "end": 0.6, "string": 4, "fret": 7, "techniques": ["pop"]},
+          {"id": "q2", "time": 0.6, "end": 0.9, "string": 0, "fret": 5, "techniques": ["hammer_on"], "slide_to": 7},
+          {"id": "p2", "time": 0.6, "end": 0.7, "string": 4, "fret": 9, "techniques": ["hammer_on"]},
+          {"id": "p3", "time": 0.7, "end": 0.8, "string": 4, "fret": 7, "techniques": ["pull_off"]},
+          {"id": "o1", "time": 1.0, "end": 1.1, "string": 3, "fret": 0},
+          {"id": "o2", "time": 1.1, "end": 1.2, "string": 3, "fret": 2, "techniques": ["palm_mute", "hammer_on"]},
+          {"id": "o3", "time": 1.2, "end": 1.3, "string": 3, "fret": 0, "techniques": ["pull_off"]},
+          {"id": "s1", "time": 1.3, "end": 1.6, "string": 2, "fret": 7, "slide_to": 7, "slide_path": [{"at": 0.25, "fret": 9}, {"at": 0.5, "fret": 7}]},
+          {"id": "s2", "time": 1.6, "end": 1.9, "string": 2, "fret": 5, "slide_to": 9, "slide_path": [{"at": 0.5, "fret": 5}]}
+        ]
+      }
     }
   ],
   "invalid": [
     {"name": "another format", "about": "format", "set": [[["manifest", "format"], "songbook"]]},
-    {"name": "a newer version", "about": "schema_version", "set": [[["manifest", "schema_version"], 2]]},
+    {"name": "a newer version", "about": "schema_version", "set": [[["manifest", "schema_version"], 3]]},
+    {"name": "a hammer-on in a version 1 file", "about": "schema_version", "set": [[["score", "notes", 1, "techniques"], ["hammer_on"]]]},
+    {"name": "a slide path in a version 1 file", "about": "schema_version", "set": [[["score", "notes", 4, "slide_path"], [{"at": 0.5, "fret": 7}]]]},
     {"name": "a version that is not a number", "about": "schema_version", "set": [[["manifest", "schema_version"], true]]},
     {"name": "no title", "about": "title", "set": [[["manifest", "title"], " "]]},
     {"name": "an artist that is not text", "about": "artist", "set": [[["manifest", "artist"], 5]]},
@@ -204,6 +257,14 @@
     {"name": "a repeated technique", "about": "techniques", "set": [[["score", "notes", 0, "techniques"], ["slap", "slap"]]]},
     {"name": "techniques in text", "about": "techniques", "set": [[["score", "notes", 0, "techniques"], "slap"]]},
     {"name": "a slide off the neck", "about": "slide_to", "set": [[["score", "notes", 0, "slide_to"], 37]]},
-    {"name": "an unpitched slide below the nut", "about": "slide_unpitched_to", "set": [[["score", "notes", 0, "slide_unpitched_to"], -1]]}
+    {"name": "an unpitched slide below the nut", "about": "slide_unpitched_to", "set": [[["score", "notes", 0, "slide_unpitched_to"], -1]]},
+    {"name": "an unknown technique in version 2", "about": "techniques", "manifest": {"schema_version": 2}, "set": [[["score", "notes", 0, "techniques"], ["hammer"]]]},
+    {"name": "a slide path without a slide target", "about": "slide_path", "manifest": {"schema_version": 2}, "set": [[["score", "notes", 0, "slide_path"], [{"at": 0.5, "fret": 7}]]]},
+    {"name": "a slide path that is not a list", "about": "slide_path", "manifest": {"schema_version": 2}, "set": [[["score", "notes", 4, "slide_path"], {"at": 0.5, "fret": 7}]]},
+    {"name": "a slide point at the end of its note", "about": "slide_path", "manifest": {"schema_version": 2}, "set": [[["score", "notes", 4, "slide_path"], [{"at": 1, "fret": 7}]]]},
+    {"name": "a slide point at the start of its note", "about": "slide_path", "manifest": {"schema_version": 2}, "set": [[["score", "notes", 4, "slide_path"], [{"at": 0, "fret": 7}]]]},
+    {"name": "slide points out of order", "about": "slide_path", "manifest": {"schema_version": 2}, "set": [[["score", "notes", 4, "slide_path"], [{"at": 0.6, "fret": 7}, {"at": 0.4, "fret": 8}]]]},
+    {"name": "a slide point off the neck", "about": "slide_path", "manifest": {"schema_version": 2}, "set": [[["score", "notes", 4, "slide_path"], [{"at": 0.5, "fret": 37}]]]},
+    {"name": "a slide point in text", "about": "slide_path", "manifest": {"schema_version": 2}, "set": [[["score", "notes", 4, "slide_path"], [{"at": "0.5", "fret": 7}]]]}
   ]
 }

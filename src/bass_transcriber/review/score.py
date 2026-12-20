@@ -47,7 +47,9 @@ class ScoreNote:
     comment can change it. ``kept`` marks any placement a review pass chose on
     purpose: automatic re-fingering never moves it, but a later edit may.
     ``start`` and ``end`` are in the unit of the score that holds the note.
-    ToneLib scores have no techniques or slides.
+    ToneLib scores have no techniques or slides. ``slide_path`` holds the points a
+    pitched slide passes on its way to ``slide_to``: fractions of the note's
+    duration, strictly between 0 and 1, with a fret each.
     """
 
     id: str
@@ -61,6 +63,7 @@ class ScoreNote:
     techniques: tuple[str, ...] = ()
     slide_to: int | None = None
     slide_unpitched_to: int | None = None
+    slide_path: tuple[tuple[float, int], ...] = ()
 
     @property
     def start_slot(self) -> int:
@@ -504,6 +507,8 @@ def describe_notes(score: ReviewScore, notes: Sequence[ScoreNote]) -> list[dict[
             **({} if note.slide_to is None else {"slide_to": note.slide_to}),
             **({} if note.slide_unpitched_to is None
                else {"slide_unpitched_to": note.slide_unpitched_to}),
+            **({"slide_path": [{"at": round(at, 3), "fret": fret}
+                               for at, fret in note.slide_path]} if note.slide_path else {}),
             **({"pinned": True} if note.pinned else {}),
             **({"kept": True} if note.kept and not note.pinned else {}),
         }

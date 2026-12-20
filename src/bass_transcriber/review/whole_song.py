@@ -117,7 +117,8 @@ _RULES = """\
   string. Notes on other strings may keep ringing.
 - Use [X] for a muted hit without a clear pitch, rather than deleting it or giving
   it a pitch it does not have. Combine it with S or P when it is slapped or popped.
-  Use slap, pop and slides only where you have a reason to believe they are played.
+  Use slap, pop, hammer-ons, pull-offs and slides only where you have a reason to
+  believe they are played. The notation section shows how to write each of them.
 - Notes with * were asked for by the player. They cannot be changed or removed.
 - Tempo, bar lines, tuning and the recording are fixed."""
 
@@ -411,7 +412,8 @@ def _publish(session: NativeSession, job: ActiveJob, score: NativeSongScore, bas
         write_json(job.folder / "problems.json", {"error": str(error),
                                                   "problems": list(error.problems)})
         raise
-    account.update(rejected_lines=list(rewrite.rejected), protected=list(rewrite.protected))
+    account.update(rejected_lines=list(rewrite.rejected), protected=list(rewrite.protected),
+                   unlinked_marks=list(rewrite.unlinked))
     if not rewrite.changes:
         return job.finish({"state": "no_changes", "version": None, "summary": summary, **account})
     job.report("Writing the new version")

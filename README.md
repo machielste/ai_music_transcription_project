@@ -213,7 +213,8 @@ Notes are stored in seconds and keep the timing of each detected beat. GP5 and
 ToneLib store one whole-number tempo per bar, so the same note can differ by a
 few hundredths of a second between the two. The format is described in
 [`docs/basstab-format.md`](docs/basstab-format.md). It can hold ghost notes, slap,
-pop, slides and other techniques, but the initial MuScriptor draft contains none.
+pop, hammer-ons, pull-offs, slides that wait, arrive early or scoop, and other
+techniques, but the initial MuScriptor draft contains none.
 An overhaul or comment pass can add them.
 
 **Other formats hold less.** GP5, MIDI and ToneLib files are written from a run's
@@ -230,7 +231,7 @@ and ToneLib files** in the desktop app, or run
 `python -m bass_transcriber.shell_job ... --mode tonelib_only`. Existing `.song` files
 keep working in both programs.
 
-`uv run python scripts/basstab_demo.py <folder>` generates a 50-second project,
+`uv run python scripts/basstab_demo.py <folder>` generates a one-minute project,
 music included, that shows every technique and a list of what to look for.
 
 ### Windows Explorer right-click menu
@@ -532,8 +533,20 @@ The player can make a native copy for editing.
   as `b12:2.5` (bar 12, halfway between beats 2 and 3) or in seconds. Leaving a
   field out keeps it; `"techniques": []` removes techniques and
   `"clear_slide": true` removes a slide.
-- Edits can add slap, pop, ghost notes, palm mutes, harmonics and slides. Marking a
-  technique moves no other note. What a player asked for is pinned.
+- Edits can add slap, pop, ghost notes, palm mutes, harmonics, hammer-ons,
+  pull-offs and slides. Marking a technique moves no other note. What a player
+  asked for is pinned.
+- A hammer-on or pull-off is marked on the note the fretting hand sounds and
+  leaves the note before it on the same string, which keeps its own attack. In
+  the score text it is a lowercase `h` or `p` before the beat, as in
+  `2@G:7/0.25[P] h2.25@G:9/0.25`. A revision that leaves such a mark without a
+  sound link, for example after moving the note it came from, drops the mark,
+  keeps the note and says why. Both notes of the gesture keep their fingering
+  when nearby notes are re-fingered.
+- A slide can pass points on its way: `1@A:5/1>5@0.5>9` waits half a beat on 5,
+  `>7@0.25` arrives early, `>9@0.25>7@0.5` scoops up and back. Points are
+  beats after the note's start in the text and shares of the note in the file,
+  so they move with a retimed note. In edits they are `slide_path` with times.
 - `python -m bass_transcriber.review export "Song.basstab" --version 2 --output
   "Song v2.basstab"` saves a version as a project of its own.
 - `import` packages a chart that the Tab Player decoded, such as a Rocksmith

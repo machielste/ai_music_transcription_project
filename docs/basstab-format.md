@@ -1,4 +1,4 @@
-# The `.basstab` format, schema version 1
+# The `.basstab` format, schema versions 1 and 2
 
 A `.basstab` file is one bass arrangement together with the recording it belongs
 to. The Tab Player plays it without the transcriber, a model or a network
@@ -36,7 +36,7 @@ the score and 1 GiB for the audio.
 
 | Key | Content |
 |---|---|
-| `format`, `schema_version` | `"basstab"` and `1` |
+| `format`, `schema_version` | `"basstab"` and `1` or `2` |
 | `project_id` | A UUID, new for each new project and kept across its revisions |
 | `title`, `arrangement` | Text, not empty |
 | `artist`, `album` | Text, may be empty or absent |
@@ -52,6 +52,11 @@ they do not know and ignore keys they do not know. New information that a player
 may safely miss can therefore be added as a new key. Anything that changes how a
 note is played, such as a new technique name, needs a new version.
 
+Version 2 adds hammer-ons, pull-offs and slide paths, and nothing else. A writer
+uses the oldest version that holds its score, so a project without them stays
+version 1 and older players still open it. Readers of version 2 read both. A
+version 1 file that uses any of the three is refused.
+
 An exported draft has `kind: "transcription"` and records the SHA-256 of the
 draft and the audio, the fingering profile, the beat detector, the onset delay
 that was corrected, and `timing`, explained below. It holds no file paths.
@@ -63,10 +68,15 @@ that was corrected, and `timing`, explained below. It holds no file paths.
   "beats": [{"time": 0.5, "bar": true}, {"time": 1.004, "bar": false}],
   "notes": [
     {"id": "n1", "time": 0.5, "end": 0.83, "string": 1, "fret": 5, "techniques": ["slap"]},
-    {"id": "n2", "time": 1.004, "end": 1.5, "string": 2, "fret": 5, "slide_to": 9}
+    {"id": "n2", "time": 1.004, "end": 1.5, "string": 2, "fret": 5, "slide_to": 9},
+    {"id": "n3", "time": 1.5, "end": 1.6, "string": 2, "fret": 7, "techniques": ["pull_off"]},
+    {"id": "n4", "time": 1.6, "end": 2.2, "string": 2, "fret": 7, "slide_to": 7,
+     "slide_path": [{"at": 0.25, "fret": 9}, {"at": 0.5, "fret": 7}]}
   ]
 }
 ```
+
+The last two notes need version 2.
 
 **Beats** increase strictly in time and `bar` marks downbeats. The list may be
 empty, unevenly spaced, or shorter than the song. The player uses it to draw
@@ -86,19 +96,46 @@ stored times.
 - `fret` is 0 to 36. Pitch follows from the tuning and fret. For a ghost note the
   fret only shows the hand position, and a harmonic's fret is not its pitch.
 - `techniques` is a list without repeats from `slap`, `pop`, `ghost`, `harmonic`,
-  `pinch_harmonic`, `palm_mute` and `bend`. A bend is only a marker.
+  `pinch_harmonic`, `palm_mute` and `bend`, and in version 2 also `hammer_on`
+  and `pull_off`. A bend is only a marker. Readers return them in this order.
+- `hammer_on` and `pull_off` mark the destination of a legato gesture: the note
+  is sounded by the fretting hand, without a new attack of the picking hand,
+  from the note before it on the same string. That note is the source; it keeps
+  its own time, fret and techniques, such as a pop. Each note keeps its exact
+  start and end, so a chain like pop, hammer-on, pull-off is three notes, and a
+  hammer-on may also slide. There is no separate link field: the source is
+  always the latest earlier note on that string.
 - `slide_to` and `slide_unpitched_to` are target frets, reached at `end`. Zero is
   a valid target. If an imported note has both, `slide_to` sets the path.
+- `slide_path` (version 2) shapes a pitched slide. It lists up to 16 points
+  `{"at": fraction, "fret": fret}` that the slide passes on its way to
+  `slide_to`. `at` is a share of the note's duration, strictly between 0 and 1
+  and increasing. The fret moves in straight lines from `fret` at `time`
+  through each point to `slide_to` at `end`, so two points on one fret hold it.
+  A slide that waits starts with a point on its own fret, one that arrives
+  early ends with a point on `slide_to`, and a scoop may return to its starting
+  fret. It is still one attack. `slide_path` needs `slide_to`; it is not used
+  with an unpitched slide. Because the points are shares, they keep their place
+  when a note is retimed. Without `slide_path`, a slide moves evenly from
+  `time` to `end`, as before.
 - For no techniques, omit `techniques` or use `[]`. Both readers reject
   `"techniques": null`. A missing slide target or a `null` target means no
-  slide of that kind. A present target must be an integer fret.
+  slide of that kind. A present target must be an integer fret. A missing,
+  `null` or empty `slide_path` means a straight slide.
 
 The writer orders notes by time, string, fret and id. Readers accept any order.
 
 Notes that this project creates follow stricter rules, so a mistake fails at
 export: frets 0 to 24, a positive duration, not both slap and pop, one kind of
-slide to a different fret, and no overlap on one string. Imported charts may
-break these, so readers do not enforce them.
+slide that goes somewhere (a slide with points may end on its starting fret),
+and no overlap on one string. A hammer-on or pull-off needs a source with a
+pitch, not a ghost note, a harmonic or an unpitched slide, that started earlier
+and ended at most 0.1 s before it. A hammer-on ends above the source's last
+fret (its `slide_to`, if it slides) and a pull-off below it, open strings
+included. Neither is also slapped, popped, a ghost note or a harmonic, and a note
+is not both. Imported charts may break these, so readers do not enforce them.
+Review drops a hammer-on or pull-off mark that a revision leaves without a sound
+link, says so, and keeps the note.
 
 A note may last longer than the recording. It is kept and the exporter reports
 it, because it usually means that the wrong recording was chosen.

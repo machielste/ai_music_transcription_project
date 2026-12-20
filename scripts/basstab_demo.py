@@ -23,7 +23,7 @@ from bass_transcriber.native_score import NativeBeat, NativeNote, NativeScore, s
 RATE = 44100
 TUNING = (23, 28, 33, 38, 43)
 B, E, A, D, G = range(5)
-BARS = 20
+BARS = 24
 BEAT_SECONDS = 0.6
 LEAD_IN = 0.8
 
@@ -32,6 +32,7 @@ Cue = tuple[int, float, float, int, int, dict[str, object]]
 SLAP, POP = {"techniques": ("slap",)}, {"techniques": ("pop",)}
 GHOST = {"techniques": ("ghost",)}
 SLAP_GHOST, POP_GHOST = {"techniques": ("slap", "ghost")}, {"techniques": ("pop", "ghost")}
+HAMMER, PULL = {"techniques": ("hammer_on",)}, {"techniques": ("pull_off",)}
 PLAIN: dict[str, object] = {}
 
 SECTIONS: list[tuple[int, str, list[Cue]]] = [
@@ -79,7 +80,23 @@ SECTIONS: list[tuple[int, str, list[Cue]]] = [
             (bar, 10, 1, A, 7, GHOST), (bar, 11, 1, G, 7, POP), (bar, 12, 1, E, 5, SLAP),
             (bar, 13, 1, E, 5, SLAP_GHOST), (bar, 14, 2, D, 7, POP))
     ]),
-    (19, "Last note, on the low B string", [(19, 0, 14, B, 5, PLAIN)]),
+    (19, "Pop, then a hammer-on (H) and a pull-off (P): the fretting hand sounds both", [
+        (19, 0, 2, G, 7, POP), (19, 2, 2, G, 9, HAMMER), (19, 4, 4, G, 7, PULL),
+        (19, 8, 2, D, 5, PLAIN), (19, 10, 2, D, 7, HAMMER), (19, 12, 4, D, 5, PULL),
+    ]),
+    (20, "From and to the open A string, then a slapped note hammered on and slid", [
+        (20, 0, 2, A, 0, PLAIN), (20, 2, 2, A, 2, HAMMER), (20, 4, 4, A, 0, PULL),
+        (20, 8, 2, E, 3, SLAP), (20, 10, 6, E, 5, {**HAMMER, "slide_to": 7}),
+    ]),
+    (21, "Shaped slides: wait on 5 then slide to 9; reach 7 early and let it ring", [
+        (21, 0, 8, A, 5, {"slide_to": 9, "slide_path": ((0.5, 5),)}),
+        (21, 8, 8, A, 5, {"slide_to": 7, "slide_path": ((0.25, 7),)}),
+    ]),
+    (22, "A scoop from 7 up to 9 and back; then 5 to 7, a hold, and on to 9", [
+        (22, 0, 8, D, 7, {"slide_to": 7, "slide_path": ((0.25, 9), (0.5, 7))}),
+        (22, 8, 8, D, 5, {"slide_to": 9, "slide_path": ((0.25, 7), (0.6, 7))}),
+    ]),
+    (23, "Last note, on the low B string", [(23, 0, 14, B, 5, PLAIN)]),
 ]
 
 
@@ -125,10 +142,13 @@ def _pluck(note: NativeNote, noise: np.ndarray) -> np.ndarray:
     length = round((note.end - note.time) * RATE)
     time = np.arange(length) / RATE
     target = note.slide_to if note.slide_to is not None else note.slide_unpitched_to
-    frets = np.linspace(note.fret, note.fret if target is None else target, length)
+    points = [(0.0, note.fret), *note.slide_path, (1.0, note.fret if target is None else target)]
+    frets = np.interp(np.linspace(0, 1, length), *zip(*points, strict=True))
     phase = 2 * np.pi * np.cumsum(440 * 2 ** ((TUNING[note.string] + frets - 69) / 12)) / RATE
     bright = bool({"slap", "pop"} & set(note.techniques))
-    click = noise[:length] * np.exp(-time / 0.004) * (0.5 if bright else 0.1)
+    # A hammer-on or pull-off has no pick noise, only the new pitch.
+    legato = bool({"hammer_on", "pull_off"} & set(note.techniques))
+    click = noise[:length] * np.exp(-time / 0.004) * (0.5 if bright else 0.02 if legato else 0.1)
     if "ghost" in note.techniques:  # A muted thud without a pitch.
         thud = np.convolve(noise[:length], np.ones(60) / 12, "same") * np.exp(-time / 0.02)
         return (0.5 * thud + click) * np.minimum(1, (length - np.arange(length)) / 200)

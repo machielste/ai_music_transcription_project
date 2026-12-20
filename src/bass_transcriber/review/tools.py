@@ -84,6 +84,13 @@ NATIVE_EDIT_FIELDS: Document = {
     "slide_unpitched_to": {"type": ["integer", "null"],
                            "description": "Fret an unpitched slide trails off towards"},
     "clear_slide": {"type": ["boolean", "null"], "description": "true removes the slide"},
+    "slide_path": {
+        "type": ["array", "null"],
+        "items": {"type": "object", "properties": {"at": _POSITION, "fret": {"type": "integer"}},
+                  "required": ["at", "fret"]},
+        "description": ("Points a pitched slide passes before slide_to, in time order, inside "
+                        "the note; [] removes them, null keeps them"),
+    },
 }
 
 
@@ -273,6 +280,7 @@ class ReviewTools:
             "unreadable_lines": list(result.rejected),
             "notes_the_player_asked_for": list(result.protected),
             "shortened": list(result.trimmed)[:MAX_NOTES],
+            "legato_marks_dropped": list(result.unlinked)[:MAX_NOTES],
             "changes": {kind: kinds.count(kind) for kind in sorted(set(kinds))},
             "removed": removed[:MAX_NOTES],
         }

@@ -27,18 +27,23 @@ import soundfile  # type: ignore[import-untyped]
 from bass_transcriber.export.fingering_json import read_fingering_json
 from bass_transcriber.native_score import (
     MAX_SECONDS,
+    SCHEMA_VERSIONS,
     NativeScore,
     check_new_notes,
     check_tuning,
     is_int,
     parse_score,
+    schema_version_for,
     score_from_draft,
     score_payload,
     timing_policy,
 )
 
 FORMAT = "basstab"
-SCHEMA_VERSION = 1
+# The newest version this project reads. A project is written with the oldest
+# version that holds its score, so older players keep reading projects without
+# hammer-ons, pull-offs or slide paths.
+SCHEMA_VERSION = SCHEMA_VERSIONS[-1]
 SUFFIX = ".basstab"
 MANIFEST_ENTRY = "manifest.json"
 SCORE_ENTRY = "score.json"
@@ -143,7 +148,7 @@ def write_basstab(
         check_new_notes(score.notes)
     manifest: dict[str, object] = {
         "format": FORMAT,
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": schema_version_for(score),
         "project_id": str(uuid.uuid4()),
         "title": title,
         "artist": artist,
@@ -182,7 +187,7 @@ def read_basstab(path: Path) -> BasstabProject:
             if manifest.get("format") != FORMAT:
                 raise ValueError("this is not a BassTab project: the manifest format is different")
             version = manifest.get("schema_version")
-            if not is_int(version) or version != SCHEMA_VERSION:
+            if not is_int(version) or version not in SCHEMA_VERSIONS:
                 raise ValueError(f"unsupported BassTab schema_version: {version}")
             tuning = check_tuning(manifest.get("tuning"))
             duration = manifest.get("duration")
@@ -207,7 +212,7 @@ def read_basstab(path: Path) -> BasstabProject:
                 duration=float(duration),
                 audio_entry=audio_entry,
                 source=source,
-                score=parse_score(score_document, tuning),
+                score=parse_score(score_document, tuning, version),
             )
     except (zipfile.BadZipFile, EOFError, NotImplementedError, RuntimeError,
             zlib.error) as error:

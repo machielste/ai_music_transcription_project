@@ -327,7 +327,7 @@ _NATIVE_RULES = """\
   fingering is chosen automatically. Give "string" and "fret" as well when you
   want it in a particular place.
 - {"op":"change","note":"n123", ...} with any of pitch, start, end, string, fret,
-  techniques, slide_to, slide_unpitched_to, clear_slide. Whatever you leave out
+  techniques, slide_to, slide_path, slide_unpitched_to, clear_slide. Whatever you leave out
   or set to null keeps its exact value. Moving only the start keeps the length;
   giving only the end changes the length.
 - Use musical positions for start and end. Exact seconds are possible when the
@@ -337,13 +337,25 @@ _NATIVE_RULES = """\
   change the pitch; a placement that does not sound the pitch is rejected. Giving
   a note's current string and fret keeps it where it is.
 - "techniques" replaces the note's whole list: slap, pop, ghost, palm_mute,
-  harmonic, pinch_harmonic, bend. They combine, as in ["slap","ghost"] for a
-  muted slap, except slap with pop. [] removes them all. A ghost note is a muted
-  attack: turn a note into one instead of deleting it when there is a hit but no
-  clear pitch. Its fret then only shows where the hand is, so leave it there.
+  harmonic, pinch_harmonic, bend, hammer_on, pull_off. They combine, as in
+  ["slap","ghost"] for a muted slap, except slap with pop. [] removes them all. A
+  ghost note is a muted attack: turn a note into one instead of deleting it when
+  there is a hit but no clear pitch. Its fret then only shows where the hand is,
+  so leave it there.
+- hammer_on and pull_off mark a note sounded by the fretting hand alone, from the
+  note just before it on the same string: higher for a hammer-on, lower for a
+  pull-off, open strings included. Each keeps its own time and fret, and neither
+  combines with slap, pop, ghost or harmonics. A mark the finished revision
+  leaves without such a note is dropped, and check_edits says so.
 - "slide_to" is the fret where a pitched slide arrives at the note's end;
   "slide_unpitched_to" is the fret a slide trails off towards. The slide stays on
-  the note's string. {"clear_slide":true} removes it.
+  the note's string. {"clear_slide":true} removes it. A slide is one attack whose
+  pitch travels; distinct pitches you can hear as notes are separate notes.
+- "slide_path" lists points the slide passes before slide_to, in time order,
+  as [{"at":"b12:2.5","fret":9}]. Holding a fret means two points with that fret,
+  arriving early means a last point at slide_to, and a scoop may end on the
+  starting fret. Points keep their share of the note when it is retimed. A new
+  slide_to replaces the whole slide; slide_path [] removes only the points.
 - Every edit carries an "origin" and a short "reason". "requested" means a
   comment asked for it; give that comment's id in "comment". "own" means you
   decided it yourself.

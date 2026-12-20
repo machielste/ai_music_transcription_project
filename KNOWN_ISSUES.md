@@ -159,6 +159,34 @@ The session did not exercise the timeline module. Its live usability and
 effect on effort remain unverified.
 The lookups always describe the starting score, not work in progress.
 
+## Hammer-ons, pull-offs and slide paths are verified offline only
+
+**Status: added 2026-12-20; no live pass has used them yet.**
+
+Native scores (schema version 2) mark hammer-ons and pull-offs on the note
+they arrive at, and pitched slides can pass points that make them wait, arrive
+early, hold or turn back (`docs/basstab-format.md`). The score text writes
+them as `h` or `p` before the beat and `>fret@beats` points. The ALL IS VANITY
+X/Y excerpt is the regression case: Y's G9 at 23.740-23.840 s reads back as a
+hammer-on from the popped G7 with exactly those times, and the G9 to G11 slide
+near 19.75 s stays one slide. This uses the saved beat grid, not a new pass.
+
+Limits of this first version:
+
+- The source of a hammer-on or pull-off is always the previous note on the same
+  string, at most 0.1 s silent before it. A hammer-on from nowhere, a legato move
+  to another string and tapping cannot be written.
+- A mark that a revision leaves without a sound source is dropped with a report
+  (precheck, `check_lines`, `check_edits` and the overhaul result), not refused.
+  Contradictory marks such as `h` with `[P]` reject the line or edit.
+- Whether Astra and Claude use the vocabulary well, and whether the bassist finds
+  the H and P letters and bent trails readable at speed, is untested. The player's
+  drawing is covered by unit tests only.
+- Older players refuse version 2 projects and versions that use the new marks,
+  with their existing "a newer player may be needed" message. Projects without
+  them are still written as version 1. Rocksmith hammer-on and pull-off flags
+  are not imported, and GP5, MIDI and ToneLib output never carry them.
+
 ## Astra listening helper verified on one live excerpt
 
 On 2026-12-20, Codex CLI 0.179.0 delivered all 13 audio parts from eight

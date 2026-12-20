@@ -20,6 +20,8 @@ from itertools import groupby, pairwise
 from typing import Any
 
 from bass_transcriber.native_score import (
+    LEGATO,
+    LEGATO_GAP,
     MAX_FRET,
     MAX_SECONDS,
     TIME_DECIMALS,
@@ -44,6 +46,9 @@ TECHNIQUE_MARKS = {
     "slap": "S", "pop": "P", "ghost": "X", "harmonic": "H",
     "pinch_harmonic": "A", "palm_mute": "M", "bend": "B",
 }
+# Hammer-ons and pull-offs come before a note's beat, as "h" and "p" between two
+# frets do in tab, so H and P keep meaning harmonic and pop inside the brackets.
+LEGATO_PREFIXES = {"hammer_on": "h", "pull_off": "p"}
 _BAR_POSITION = re.compile(r"b(-?\d+):(\d+(?:\.\d+)?)")
 _BEAT_POSITION = re.compile(r"beat\s*(\d+(?:\.\d+)?)")
 _SECONDS = re.compile(r"(\d+(?:\.\d+)?)\s*s?")
@@ -140,7 +145,7 @@ class NativeSongScore(ReviewScore):
             notes.append(ScoreNote(
                 note.id, score.tuning[note.string] + note.fret, note.time, note.end,
                 count - note.string, note.fret, pinned, kept, note.techniques,
-                note.slide_to, note.slide_unpitched_to,
+                note.slide_to, note.slide_unpitched_to, note.slide_path,
             ))
         return cls(title, tuple(sorted(strings)), score.beats, recording_seconds, monophonic,
                    tuple(notes))
@@ -149,7 +154,7 @@ class NativeSongScore(ReviewScore):
         """The same score as it is stored in a project."""
         tuning = tuple(pitch for _, pitch in sorted(self.strings, reverse=True))
         notes = (NativeNote(n.id, n.start, n.end, self.lane(n.string), n.fret, n.techniques,
-                            n.slide_to, n.slide_unpitched_to) for n in self.notes)
+                            n.slide_to, n.slide_unpitched_to, n.slide_path) for n in self.notes)
         return NativeScore(tuning, sort_notes(notes), self.beats)
 
     def with_notes(self, notes: Iterable[ScoreNote]) -> NativeSongScore:
@@ -306,12 +311,17 @@ class NativeSongScore(ReviewScore):
         return self.refinger_margin / 4 / SLOTS_PER_BEAT
 
     def may_refinger(self, note: ScoreNote) -> bool:
-        """Slides, the notes they land on, and muted notes stay where they are."""
-        if note.slide_target is not None or "ghost" in note.techniques:
+        """Slides, the notes they land on, muted notes, and both notes of a hammer-on
+        or pull-off stay where they are."""
+        if note.slide_target is not None or "ghost" in note.techniques \
+                or any(name in note.techniques for name in LEGATO):
             return False
         return not any(
-            other.string == note.string and other.slide_to == note.fret
-            and abs(other.end - note.start) <= LANDING_SECONDS for other in self.notes
+            other.string == note.string and (
+                (other.slide_to == note.fret and abs(other.end - note.start) <= LANDING_SECONDS)
+                or (any(name in other.techniques for name in LEGATO)
+                    and note.start < other.start <= note.end + LEGATO_GAP))
+            for other in self.notes
         )
 
     def check_revision(self, before: ReviewScore) -> None:
@@ -385,10 +395,21 @@ Each line is one bar: "b<bar> <time> | notes". A note reads
 beat@string:fret/length[marks]slide#id, so 2.5@A:7/0.5[S]>9#n45 starts halfway
 between beats 2 and 3, is played on the A string at fret 7, lasts half a beat, is
 slapped and slides to fret 9. Marks: S slap, P pop, X ghost (muted, no pitch),
-H harmonic, A pinch harmonic, M palm mute, B bend. ">9" is a slide that lands on
-fret 9, "~3" one that trails off towards fret 3. "*" before the # marks a note the
+H harmonic, A pinch harmonic, M palm mute, B bend. "*" before the # marks a note the
 player asked for. Bar 1 is the first downbeat; pickup notes are in bar 0. A bar
-without notes reads "-", also when you empty one; runs of empty bars share one line."""
+without notes reads "-", also when you empty one; runs of empty bars share one line.
+A lowercase h or p before the beat makes the note a hammer-on or pull-off from the
+note before it on the same string, sounded by the fretting hand alone: in
+2@G:7/0.25[P] h2.25@G:9/0.25 p2.5@G:7/0.5 only the first note is popped. It goes
+up for h and down for p, may start from or end on an open string, and takes no S,
+P, X, H or A. A pitch that arrives as a new note, picked or not, is its own note
+with its own time. ">9" is a pitched slide that arrives at fret 9 when the note
+ends, "~3" one that trails off towards fret 3. A slide is one attack whose pitch
+travels audibly between frets; give it points along the way as >fret@beats, beats
+after the note's start, in the same
+unit as its length: 1@A:5/1>5@0.5>7 holds 5 for half a beat, then slides to 7;
+1@A:5/1>7@0.25 arrives early and rings on 7; 1@A:7/1>9@0.25>7@0.5 scoops up and
+back. Every point but the last needs its @."""
 
 BEAT_LEGEND = """\
 This recording has beats but no known bar lines, so each line holds four beats and
@@ -476,12 +497,69 @@ def label(score: NativeSongScore, number: int) -> str:
 
 
 def token(score: NativeSongScore, note: ScoreNote) -> str:
-    marks = "".join(TECHNIQUE_MARKS[name] for name in note.techniques)
-    slide = ("" if note.slide_to is None else f">{note.slide_to}") + (
+    marks = "".join(TECHNIQUE_MARKS[name] for name in note.techniques
+                    if name in TECHNIQUE_MARKS)
+    legato = "".join(LEGATO_PREFIXES[name] for name in note.techniques
+                     if name in LEGATO_PREFIXES)
+    slide = slide_text(score, note) + (
         "" if note.slide_unpitched_to is None else f"~{note.slide_unpitched_to}")
     start, length = shown_timing(score, note)
-    return (f"{start}@{score.string_name(note.string)}:{note.fret}/{length}"
+    return (f"{legato}{start}@{score.string_name(note.string)}:{note.fret}/{length}"
             f"{f'[{marks}]' if marks else ''}{slide}{'*' if note.pinned else ''}#{note.id}")
+
+
+def slide_text(score: NativeSongScore, note: ScoreNote) -> str:
+    """A pitched slide as the view prints it: ">9", or with its points, ">5@0.5>9"."""
+    if note.slide_to is None:
+        return ""
+    points = "".join(f">{fret}@{_number(_offset(score, note, at))}"
+                     for at, fret in note.slide_path)
+    held = bool(note.slide_path) and note.slide_path[-1][1] == note.slide_to
+    return points + ("" if held else f">{note.slide_to}")
+
+
+def read_slide_path(score: NativeSongScore, start: float, end: float, fret: int,
+                    points: Sequence[tuple[int, float | None]],
+                    ) -> tuple[int, tuple[tuple[float, int], ...]]:
+    """``slide_to`` and ``slide_path`` from a slide's points as written: a fret and its
+    distance from the note's start, in the unit of the note's length, or None for
+    the last point when it arrives at the note's end."""
+    path: list[tuple[float, int]] = []
+    for index, (target, offset) in enumerate(points):
+        last = index == len(points) - 1
+        if offset is None:
+            if not last:
+                raise ValueError("every slide point but the last needs @ and its beats")
+            break
+        seconds = _seconds_after(score, start, offset)
+        if last and abs(seconds - end) <= 0.0005:
+            break  # Arriving at the very end is the plain target.
+        at = round((seconds - start) / (end - start), TIME_DECIMALS)
+        if not 0 < at < 1:
+            raise ValueError("a slide point lies outside its note; give beats after the "
+                             "note's start that are shorter than its length")
+        if path and at <= path[-1][0]:
+            raise ValueError("slide points must follow each other in time")
+        path.append((at, target))
+    target = points[-1][0]
+    if target > MAX_FRET or any(f > MAX_FRET for _, f in path):
+        raise ValueError(f"a slide goes above fret {MAX_FRET}")
+    if all(f == fret for f in (target, *(f for _, f in path))):
+        raise ValueError(f"the slide never leaves fret {fret}")
+    return target, tuple(path)
+
+
+def _offset(score: NativeSongScore, note: ScoreNote, at: float) -> float:
+    seconds = note.start + at * (note.end - note.start)
+    if not score.grid.has_beats:
+        return seconds - note.start
+    return score.grid.beat_at(seconds) - score.grid.beat_at(note.start)
+
+
+def _seconds_after(score: NativeSongScore, start: float, offset: float) -> float:
+    if not score.grid.has_beats:
+        return start + offset
+    return score.grid.seconds_at(score.grid.beat_at(start) + offset)
 
 
 def shown_timing(score: NativeSongScore, note: ScoreNote) -> tuple[str, str]:
